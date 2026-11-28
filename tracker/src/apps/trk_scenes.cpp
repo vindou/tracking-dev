@@ -4,7 +4,9 @@
 // the scene for --hold seconds, at the pair period of the cameras. The log has one line per scene with the times of
 // the first and the last pair of the scene and the true pose, for flow/live_eval.py.
 //   trk_scenes --scenes FILE --log CSV [--first 0] [--step 1] [--count 0 (all)] [--hold 2.0] [--blank 0.7]
-//              [--shm-name /d435_pairs] [--start-delay 1.0]
+//              [--shm-name /d435_pairs] [--start-delay 1.0] [--again 1]
+// --again N: every scene is shown N times (empty images before each; one log line per showing, column showing):
+// the object comes back where the tracker last saw it.
 #include <cinttypes>
 #include <csignal>
 #include <cstdio>
@@ -25,6 +27,7 @@ int main(int argc, char** argv) {
     std::string scenes, log, name = "/d435_pairs";
     long first = 0, step = 1, count = 0;
     double hold = 2.0, blank = 0.7, start_delay = 1.0;
+    long again = 1;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         if (a == "--scenes") scenes = argv[i + 1];
@@ -36,6 +39,7 @@ int main(int argc, char** argv) {
         else if (a == "--blank") blank = std::atof(argv[i + 1]);
         else if (a == "--shm-name") name = argv[i + 1];
         else if (a == "--start-delay") start_delay = std::atof(argv[i + 1]);
+        else if (a == "--again") again = std::max(1L, std::atol(argv[i + 1]));
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (scenes.empty() || log.empty()) { std::fprintf(stderr, "usage: trk_scenes --scenes FILE --log CSV [--first N] [--step N] [--count N] [--hold S] [--blank S]\n"); return 2; }
@@ -60,7 +64,7 @@ int main(int argc, char** argv) {
     if (!fl) { std::fprintf(stderr, "cannot write %s\n", log.c_str()); return 3; }
     std::fprintf(fl, "scene,first_pair_seq,last_pair_seq,first_capture_mono_ns,last_capture_mono_ns");
     for (int i = 0; i < 16; i++) std::fprintf(fl, ",T%d", i);
-    std::fprintf(fl, "\n");
+    std::fprintf(fl, ",showing\n");
     std::string err, note;
     auto sink = cap::ShmSink::create(name, ci, n * 2, err, &note);
     if (!sink) { std::fprintf(stderr, "shared memory %s: %s\n", name.c_str(), err.c_str()); return 4; }
@@ -107,6 +111,7 @@ int main(int argc, char** argv) {
             break;
         }
         when = std::max(when, mono_ns() + period);   // the file read may have taken longer than a period
+        for (long rep = 0; rep < again && !g_stop; rep++) {
         int64_t cm = 0, cm_first = 0;
         for (int k = 0; k < int(blank * 1e9 / double(period)) && !g_stop; k++) publish(zero.data(), zero.data(), cm);
         uint64_t s_first = 0, s_last = 0;
@@ -117,8 +122,9 @@ int main(int argc, char** argv) {
         }
         std::fprintf(fl, "%ld,%" PRIu64 ",%" PRIu64 ",%" PRId64 ",%" PRId64, s, s_first, s_last, cm_first, cm);
         for (double v : truth) std::fprintf(fl, ",%.9f", v);
-        std::fprintf(fl, "\n");
+        std::fprintf(fl, ",%ld\n", rep);
         std::fflush(fl);
+        }
     }
     int64_t cm = 0;
     for (int k = 0; k < 20 && !g_stop; k++) publish(zero.data(), zero.data(), cm);

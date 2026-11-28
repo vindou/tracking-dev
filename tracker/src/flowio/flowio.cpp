@@ -177,6 +177,15 @@ int fio_tracker_state(void* h) {
     return f->state;
 }
 
+int fio_tracker_pose(void* h, double position[3], double orientation[4], int64_t* meas_time_mono_ns) {
+    Fio* f = static_cast<Fio*>(h);
+    if (!f->pose_r || f->state < 0) return -1;
+    for (int i = 0; i < 3; i++) position[i] = f->pose->position[i];
+    for (int i = 0; i < 4; i++) orientation[i] = f->pose->orientation[i];
+    *meas_time_mono_ns = f->pose->meas_time_mono_ns;
+    return f->pose->valid ? 1 : 0;
+}
+
 int fio_hints_open(void* h, char* err, int errlen) {
     Fio* f = static_cast<Fio*>(h);
     std::string e, note;

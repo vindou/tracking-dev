@@ -41,9 +41,15 @@ of the truth; wrong = accepted and farther; none = nothing accepted. Both column
 
 Same weights as the table above; what changed is how they are run.
 
-- **Solver.** Euler: 4 steps in the position stage, 2 in the pose stage (7 network evaluations with the object
-  logits, instead of 33). These are the defaults of `propose.py`. The pose stage took 8 steps at first and 4 for
-  part of 2026-11-27; the tables of this section up to "Current engines" are from the configuration with 8.
+- **Solver.** Euler: 2 steps in the position stage, 2 in the pose stage, then 3 point-to-plane refinement steps
+  instead of 6. These are the defaults of `propose.py` since 2026-11-28 (before: 4 + 2 steps and 6 refinement steps;
+  the pose stage took 8 steps at first; the tables of this section up to "Current engines" are from the
+  configuration with 4 + 8). The verifier is the one trained after 6 refinement steps.
+- **Last pose.** In the live path, while the tracker's last accepted pose is younger than 1.5 s, its position is a
+  further position of the pose stage whenever the position stage gives two or more positions and none within 30 mm
+  of it; with four it replaces the weakest (`trk_flow --extra-ms`, 0 turns it off). It costs no time. Spending a
+  separate first proposal on that position alone (`--prior-ms`) is off: faster when the object is still there,
+  slower when it is not (live table below).
 - **Activation.** The engines use the tanh form of GELU (`export.py --act tanh_gelu`), which TensorRT runs about
   30 % faster; the weights are unchanged.
 - **Verifier and single positions.** The verifier is rearranged like the network (`export.FastVerifier`, same
@@ -71,7 +77,7 @@ engines; preparing the cloud, the seeds and the point sets is not included and w
 | float16 | 23 ms | 150 ms | 173 ms |
 | float32 | 34 ms | 228 ms | 261 ms |
 
-**Current engines** (`export.py --deploy`, `jetson_deploy.sh`, folder `~/flow_probe/tanh2`; MAXN_SUPER mode, GPU at
+**Current engines** (`export.py --deploy`, `jetson_deploy.sh`, folder `~/flow_probe/p2rf3`; MAXN_SUPER mode, GPU at
 1020 MHz, where the earlier engines take 153 ms instead of 173). The 1,600 scenes through `trk_flow` on the Jetson,
 float16, judged by the tracker; all runs have the same inputs:
 
@@ -79,7 +85,8 @@ float16, judged by the tracker; all runs have the same inputs:
 |---|---|---|---|
 | GELU, Euler 4 + 8 (`~/flow_probe/frozen`) | 1402 / 43 / 155 | 163 (179) | 159 ms / - |
 | tanh-GELU, Euler 4 + 4 (`~/flow_probe/tanh`) | 1401 / 52 / 147 | 88 (104) | 84 ms / 32 ms |
-| tanh-GELU, Euler 4 + 2 (deployed) | 1385 / 36 / 179 | 64 (81) | 61 ms / 27 ms |
+| tanh-GELU, Euler 4 + 2, 6 refinement steps (`~/flow_probe/tanh2`, deployed until 2026-11-28) | 1385 / 36 / 179 | 64 (81) | 61 ms / 27 ms |
+| tanh-GELU, Euler 2 + 2, 3 refinement steps (deployed) | 1394 / 42 / 164 (other seeds: 1402 / 39 / 159, 1404 / 39 / 157) | 54 (69) | 50 ms / 20 ms |
 | ReLU retrain, Euler 4 + 4 (`flow/runs/flow_relu`, not adopted) | 1366 / 47 / 187 | 75 (91) | 72 ms / 29 ms |
 
 Two pose steps against four: correct +29 -45 (p = 0.08), wrong +5 -21 (p = 0.002), 32 more scenes without a pose;
@@ -94,7 +101,7 @@ times: position stage 13.5 ms, pose stage 18.7 with 2 steps and 41.6 with 4 (one
 The GPU clock matters as much as the engines in the live path: left to its governor the clock falls to 306 MHz
 while the inference process waits, and the next proposal then takes about 148 ms of network time instead of 84
 (`jetson_contention.sh`; CPU, memory and the tracker running alongside make no difference). With the lowest clock
-set to 1020 MHz (tracker/MACHINE_CHANGES.md; needs `sudo`, lost at a reboot) the 200-scene live test gives:
+set to 1020 MHz (tracker/MACHINE_CHANGES.md; set at every boot by the systemd unit `gpu-clock-floor.service` since 2026-11-27) the 200-scene live test gives:
 
 | engines | correct / wrong / none | scene appears -> pose published, median (p90) | capture -> hints published |
 |---|---|---|---|
@@ -116,6 +123,54 @@ The first export (model as written, 4 Runge-Kutta steps, float16) took about 415
 over one position at a time and stopping at the first the tracker accepts (about 60 ms typical; simulated: 1393 / 46
 / 161, but 12 more wrong poses among structures); merging hypotheses that have converged (they do not converge before
 the refinement); builder optimization levels 4 and 5, CUDA graphs and mixed precision (8 % at best).
+
+### Engine checks and speed variants (2026-11-27 and 28)
+
+The runs behind the configuration deployed on 2026-11-28 (Euler 2 + 2, three refinement steps, last-pose prior).
+Counts are correct / wrong / none of 1,600 scenes; the same configuration with other random numbers ranges over
+about 25 correct poses, so three seeds were run where it matters.
+
+Engine sets on the Jetson (`trk_flow --seed-offset 0, 1, 2`; network time for four positions):
+
+| position + pose steps, refinement steps | correct, three seeds | seed 0 | networks |
+|---|---|---|---|
+| 4 + 4, 6 | 1401, 1401, 1406 | 1401 / 52 / 147 | 84 ms |
+| 4 + 2, 6 (deployed until then) | 1385, 1385, 1378 | 1385 / 36 / 179 | 60.8 ms |
+| 2 + 2, 3 (`~/flow_probe/p2rf3`, deployed) | 1394, 1402, 1404 | 1394 / 42 / 164 | 50.4 ms |
+| 2 + 2, 6 / 1 + 2, 6 / 4 + 2, 3 | - | 1375 / 43 / 182, 1371 / 37 / 192, 1393 / 43 / 164 | 54.9 / 52.1 / 55.9 ms |
+| 4 + 1, 6 with float32 refinement | - | 1384 / 37 / 179 | 51.8 ms |
+| 2 + 1, 6 with float32 refinement | - | 1381 / 36 / 183 | 46.1 ms |
+| 2 + 1, 3 / 1 + 1, 3 | - | 1343 / 29 / 228, 1348 / 37 / 215 | 40.8 / 38.3 ms |
+
+- **The six-step float16 refinement engine of the earlier sets (`tanh`, `tanh2`) is inaccurate.** `trk_flow --dump` writes the inputs
+  and outputs of every engine and `replay.py` runs PyTorch on them: position stage, pose stage and verifier agree
+  (0.03 mm, 0.0 degrees median, 68 of 169,824 decisions changed), the refinement engine ends a median 11.6 degrees
+  from PyTorch and passes 26 % fewer hypotheses. With good pose-stage output the tracker result hardly changes
+  (two steps: 1389 / 41 / 170 with `--refine-tag fp32` against 1385 / 36 / 179); at four steps it gives 15 more wrong
+  poses (52 against 37, and 36 for PyTorch on the same inputs); with one pose step it fails (1162 / 14 / 424 against
+  1384 / 37 / 179). The three-step float16 engine and the refinement engine of the ReLU set agree with float32 (one
+  scene of 1,600 differs), so it is that build, not float16 as such. Float32 refinement costs 0.9 ms.
+- **Two pose steps against four**: PyTorch on the engine's own inputs loses 15 (1403 / 36 / 161 to 1388 / 41 / 171,
+  +10 -25); on linbox01 with three seeds +4, -4, -10. The earlier "level" result was one favourable seed.
+- **Fewer steps elsewhere hold** (PyTorch, against Euler 4 + 2 = 1399 / 42 / 159): position stage with 3, 2, 1 steps
+  1407 / 40 / 153, 1402 / 37 / 161, 1393 / 42 / 165; refinement with 4, 3 steps 1396 / 44 / 160, 1398 / 40 / 162.
+  One pose step needs all six refinement steps (see the table).
+- **Worse**: verifier on 256 points 1376 / 41 / 183; frozen model on 256 points 1347 / 29 / 224; a model trained on
+  256 points (`train.py --points 256`, verifier not retrained) 1368 / 30 / 202; a narrower second per-point stage
+  (`--mid 128,256`) 1380 / 38 / 182. Distillation to one pose step (`fewstep.py distill`, 8,000 steps) 1393 / 41 /
+  166, no better than one plain step (1390 / 37 / 173).
+- **ReLU** instead of GELU (retrained): the engines reproduce PyTorch (1366 / 47 / 187 against 1371 / 43 / 186 on the
+  same inputs), but the model is 15 to 35 correct poses worse than the frozen one on the Jetson's inputs (two seeds),
+  against 0 to 6 in the PyTorch pipeline. Left out.
+- **Position from a prior** (`trk_flow --prior-mm X`: no position stage, the true position moved by X mm, 32
+  hypotheses, 13.2 ms of networks): 10 mm 1421 / 3 / 176, 40 mm 1391 / 6 / 203, 80 mm 1189 / 3 / 408, 150 mm 13 / 0 /
+  1587. Positions of the position stage moved by 20 / 40 mm (`--center-shift-mm`): 1373 / 42 / 185, 1359 / 40 / 201.
+- **Idle penalty** (`jetson_idle.sh`, clock floor on): a proposal after a pause takes 68 ms of networks against 60.5
+  back to back. It appears between 50 and 100 ms of pause (10, 20, 50 ms: +0.2 to +0.7 ms; 100 to 700 ms: +7.5),
+  sits in the three convolution engines (13 to 15 % each, not in the refinement) and is not removed by the CPU
+  governor, the deep CPU idle state, GPU runtime power management, the memory clock, the GPU driver's power and
+  clock gating or load scaling, nor by a small engine run every 30 or 60 ms of the pause (`--keepalive-ms`). Cause
+  not found; a live proposal after a loss is always the slower case.
 
 ## Live path on the Jetson
 
@@ -143,6 +198,38 @@ tracker accepts while the scene is shown:
 | tracker alone | 112 / 17 / 71 | 835 ms (860) | - |
 | with `live.py` | 181 / 7 / 12 | 305 ms (891) | 183 |
 | with `live/trk_flow` | 179 / 10 / 11 | 269 ms (310) | 186 |
+
+With the engines Euler 4 + 2, the clock floor and the tracker build of 2026-11-27 (`live_test.sh 8 0 "hints nohints" tanh2 ...`):
+
+| | correct / wrong / none | scene appears -> pose published, median (p90) |
+|---|---|---|
+| tracker alone | 112 / 17 / 71 | 838 ms (859) |
+| with `trk_flow` | 182 / 8 / 10 | 96 ms (129) |
+| tracker with `icp.correspondence_search=bounded hints.threads=4` | 183 / 9 / 8 | 95 ms (127); slowest cycle that tries hypotheses 22 ms against 43 |
+| `trk_flow --reuse-ms 300` (the next proposal keeps the positions) | 179 / 10 / 11 | 96 ms (129) |
+| every scene shown twice (`trk_scenes --again 2`), second showing | 92 / 3 / 5 of 100 | 97 ms (126) |
+| the same with `trk_flow --prior-ms 1500` (first proposal from the tracker's last pose) | 91 / 4 / 5 of 100 | 39 ms (59) |
+
+With the deployed engines (Euler 2 + 2, three refinement steps; `flow/runs/live_deploy*`):
+
+| | correct / wrong / none | scene appears -> pose published, median (p90) |
+|---|---|---|
+| 200 scenes, last-pose prior on (default) | 181 / 8 / 11 | 96 ms (139) |
+| every scene shown twice, prior on: first / second showing | 90 / 6 / 4, 91 / 4 / 5 | 103 ms (142) / 39 ms (53) |
+| every scene shown twice, `--prior-ms 0`: first / second showing | 88 / 7 / 5, 91 / 4 / 5 | 84 ms (116) / 84 ms (110) |
+
+| every scene shown twice, last position as a further position (`--extra-ms`, the default now): first / second showing | 90 / 6 / 4, 91 / 4 / 5 | 84 ms (122) / 84 ms (110) |
+| 200 scenes, the same | 179 / 9 / 12 | 84 ms (112) |
+
+The rows with "prior on" are `--prior-ms 1500`, a separate first proposal on the last position alone. It costs about 19 ms when the object reappears somewhere else (the first proposal is spent on the old position:
+16 of 184 such proposals gave a hypothesis) and saves about 45 ms when it reappears in place. In these tests a new
+scene is always a new place, so the 200-scene figure shows only the cost. As a further position inside the normal
+proposal it changes neither the time nor, in these 100 and 200 scenes, the outcome; over the 1,600 scenes
+(`trk_flow --extra-mm X`, the true position moved by X mm, against 1394 / 42 / 164): 10 mm 1415 / 36 / 149
+(correct +21 -0), 40 mm 1421 / 36 / 143 (+32 -5), and a useless one at 150 mm 1382 / 41 / 177 (+3 -15, the price
+of replacing the fourth position).
+
+The numbers below are those of the first live test (engines Euler 4 + 8, before the clock floor).
 
 - By kind, with `trk_flow` against the tracker alone: structures 35 / 4 / 1 against 1 / 9 / 30, everything 29 / 5 / 6
   against 7 / 4 / 29, hand 35 / 1 / 4 against 28 / 2 / 10.
@@ -205,6 +292,8 @@ and cylinders. None of the noise parameters was fitted to recordings of the real
 | `jetson_time.sh`, `jetson_tune*.sh`, `jetson_fast*.sh` | engine builds and timing experiments on the Jetson (`trtexec`) |
 | `live/` | `trk_flow`: the inference process on the Jetson (C++, TensorRT); `build_jetson.sh` |
 | `live.py` | the same process in Python (numpy, no torch); reference for `trk_flow` |
+| `replay.py` | PyTorch on the engine inputs written by `trk_flow --dump`: engine against model, stage by stage |
+| `jetson_contention.sh`, `jetson_idle.sh` | GPU clock and idle-penalty experiments on the Jetson |
 | `live_test.sh`, `live_eval.py` | live test on the Jetson without cameras, and its table |
 | `simulate.py` | stopping early and merging, simulated from the hypotheses of a finished run |
 | `anim/` | animations that explain the method (their own README) |
@@ -227,16 +316,17 @@ python -m flow.verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier 
 .venv/bin/python -m flow.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
 .venv/bin/python -m flow.demo                                         # http://localhost:8090
 # Jetson (ssh jetson): graphs, engines, then the evaluation set through the engines
-.venv/bin/python -m flow.export --deploy --act tanh_gelu --out flow/runs/export_tanh2   # the graphs of trk_flow (--pose-steps 4: the earlier set)
-flow/jetson_deploy.sh start tanh2                                     # ~/flow_probe/tanh2: engines and deploy.tsv (detached, 20 min)
+.venv/bin/python -m flow.export --deploy --act tanh_gelu --out flow/runs/export_NAME   # the graphs of trk_flow (--stage1-steps, --pose-steps, --refine-steps: other sets)
+flow/jetson_deploy.sh start NAME                                      # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min)
+# the deployed folder ~/flow_probe/p2rf3 was put together from the engines of three such exports (tanh2, p2, rf3; tracker/MACHINE_CHANGES.md)
 flow/jetson_contention.sh start && flow/jetson_contention.sh table    # network time against idle time, CPU and memory load
 # the earlier engines (Euler 4 + 8, ~/flow_probe/frozen) and the evaluation that prepares the scenes on the Mac:
 #   python -m flow.export; flow/jetson_time.sh; flow/jetson_fast.sh start stage1e:stage1 stage2e:stage2; python -m flow.trt_eval --tags fp16
 # live path: tracker and inference process on the Jetson
 tracker/tools/sync_to_jetson.sh && flow/live/build_jetson.sh          # ~/tracker/build, ~/flow_live/build/trk_flow
-flow/live_test.sh 8 0 "hints nohints" tanh2 && .venv/bin/python -m flow.live_eval    # 200 scenes with and without hints, about 20 min
+flow/live_test.sh 8 0 "hints nohints" && .venv/bin/python -m flow.live_eval    # 200 scenes with and without hints, about 20 min
 # by hand on the Jetson, next to d435_capture and trk_tracker:
-#   ~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/tanh2
+#   ~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/p2rf3
 ```
 
 The demo and the animations show the stored Runge-Kutta run (`flow/data/eval_demo`) and call the solver explicitly.
@@ -273,8 +363,11 @@ the verifier is 1359 / 142 / 99, and two seeds of it differ by +31 -34 scenes (t
 
 - No real data. The noise model is a guess; the result says the approach is worth real recordings, not that it works
   on them.
-- The live path was run only with synthetic static scenes played into the pair buffer, not with the cameras, a
-  moving object, a background map or a calibration file. `trk_flow` is not in `viewer/demo.sh`.
+- The live path was validated only with synthetic static scenes played into the pair buffer. One run with the
+  cameras (2026-11-28, object on a shelf near the edge of the work volume, no calibration file, no background map):
+  the proposals take the same time as with synthetic scenes (networks 59 ms, capture to publication 81 ms), but only
+  2 of 401 gave a hypothesis that passed the verifier and none was accepted; the tracker alone accepted a pose in
+  under 1 % of its cycles. Not analysed further. `trk_flow` is not in `viewer/demo.sh`.
 - On the M2 a whole proposal takes 1 to 3.6 s with the Runge-Kutta solver.
 - No uncertainty output for the filter.
 - The remaining wrong poses pass both the verifier and the tracker's fit check; most are in heavy clutter.

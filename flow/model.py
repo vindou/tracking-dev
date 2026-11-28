@@ -144,12 +144,12 @@ class FlowNet(nn.Module):
     points. Outputs f [B, 6] and a per-point logit "this point is on the object" [B, N] (used to rank the positions
     of the first inference stage). The per-point layers have no normalization. The last layer starts at zero."""
 
-    def __init__(self, w=1, act="gelu"):
+    def __init__(self, w=1, act="gelu", mid=None):
         super().__init__()
-        b, g = 192 * w, 512 * w
+        b, (m, g) = 192 * w, mid or (256 * w, 512 * w)       # mid: widths of the second per-point stage (most of the time)
         self.local = mlp([N_FEAT, 64 * w, 128 * w, b], norm=False, act=act)
         self.cond = mlp([32 + 3, 64, 64], act=act)
-        self.mid = mlp([2 * b + 64, 256 * w, g], norm=False, act=act)
+        self.mid = mlp([2 * b + 64, m, g], norm=False, act=act)
         self.head = nn.Sequential(mlp([2 * g + 64, 512, 512], act=act), nn.Linear(512, DIM))
         self.gseg = mlp([g, 64], act=act)
         self.seg = nn.Sequential(mlp([b + 64, 128], norm=False, act=act), nn.Linear(128, 1))
@@ -176,8 +176,9 @@ def load(path, dev):
     cfg = ck.get("config", {})
     assert cfg.get("encoder", "pointnet") == "pointnet" and not cfg.get("gate") and not cfg.get("smooth"), \
         "checkpoint of an experimental variant that is no longer in the code"
-    net = FlowNet(ck.get("width", 1), cfg.get("act", "gelu")).to(dev)
+    net = FlowNet(ck.get("width", 1), cfg.get("act", "gelu"), [int(v) for v in cfg["mid"].split(",")] if cfg.get("mid") else None).to(dev)
     net.load_state_dict(ck["model"])
+    net.n_points = cfg.get("points", N_POINTS)       # points per set the network was trained with
     return net.eval()
 
 

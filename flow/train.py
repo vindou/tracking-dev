@@ -31,7 +31,7 @@ def load(data, have=0):
     return d
 
 
-def make_batch(d, idx, dev, g=None):
+def make_batch(d, idx, dev, g=None, n=model.N_POINTS):
     """Data of the scenes idx: a seed near the true centroid, the points around the seed (P, cam, object label, mask
     of real points), the data pose (q, p) (the true pose with the small noise) and the true pose (q1, p1), all
     relative to the seed."""
@@ -42,7 +42,7 @@ def make_batch(d, idx, dev, g=None):
     B = len(idx)
     u = torch.randn(B, 3, device=dev, generator=g)
     seed = u / u.norm(dim=-1, keepdim=True) * torch.rand(B, 1, device=dev, generator=g).pow(1 / 3) * model.SEED_MAX
-    P, cam, lab, ok = model.select_points(pts - seed[:, None], valid, (flag & 1).long(), ((flag >> 1) & 1).float(), generator=g)
+    P, cam, lab, ok = model.select_points(pts - seed[:, None], valid, (flag & 1).long(), ((flag >> 1) & 1).float(), n=n, generator=g)
     p1 = -seed
     q = geom.qmul(q1, model.qexp(torch.randn(B, 3, device=dev, generator=g) * model.DEQ_ROT))
     p = p1 + torch.randn(B, 3, device=dev, generator=g) * model.DEQ_POS * model.POS_SCALE
@@ -50,7 +50,7 @@ def make_batch(d, idx, dev, g=None):
 
 
 @torch.no_grad()
-def validate(net, table, d, idx, dev, solver_steps=4, samples=16):
+def validate(net, table, d, idx, dev, solver_steps=4, samples=16, n=model.N_POINTS):
     """Held-out scenes: `samples` source samples per scene (around the true pose) integrated to the data end; share of
     samples, and of scenes with at least one sample, within 10 degrees and 10 mm of the truth, the same for the
     samples that start more than 45 degrees from the truth, and the median errors. This number did not predict the
@@ -59,7 +59,7 @@ def validate(net, table, d, idx, dev, solver_steps=4, samples=16):
     g = torch.Generator(device=dev).manual_seed(11)
     acc = {k: [] for k in ("hit", "any", "hit_far", "rot", "pos")}
     for i in range(0, len(idx), 64):
-        P, cam, _, _, _, _, q1, p1 = make_batch(d, idx[i:i + 64], dev, g)
+        P, cam, _, _, _, _, q1, p1 = make_batch(d, idx[i:i + 64], dev, g, n)
         B = len(q1)
         rep = torch.arange(B, device=dev).repeat_interleave(samples)
         qb, pb = model.sample_source(q1[rep], p1[rep], g)
@@ -92,6 +92,8 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--width", type=int, default=1)
     ap.add_argument("--act", default="gelu", choices=list(model.ACTIVATIONS), help="activation (relu: the fastest in TensorRT)")
+    ap.add_argument("--mid", default="", help="widths of the second per-point stage, e.g. 128,256 (default 256,512 x width)")
+    ap.add_argument("--points", type=int, default=model.N_POINTS, help="points per set")
     ap.add_argument("--val", type=int, default=512, help="held-out scenes (the first of the data)")
     ap.add_argument("--val-every", type=int, default=5000)
     ap.add_argument("--warmup", type=int, default=500)
@@ -114,7 +116,7 @@ def main():
     d = load(a.data)
     S = len(d["n"])
     val_idx = torch.arange(a.val)
-    net = model.FlowNet(a.width, a.act).to(dev)
+    net = model.FlowNet(a.width, a.act, [int(v) for v in a.mid.split(",")] if a.mid else None).to(dev)
     print(f"{sum(p.numel() for p in net.parameters()) / 1e6:.2f} M parameters, device {dev}", flush=True)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -124,7 +126,7 @@ def main():
     acc = np.zeros(3)
     for step in range(1, a.steps + 1):
         idx = torch.randint(a.val, S, (a.batch,))
-        P, cam, lab, ok, q, p, q1, p1 = make_batch(d, idx, dev)
+        P, cam, lab, ok, q, p, q1, p1 = make_batch(d, idx, dev, n=a.points)
         qb, pb = model.sample_source(q1, p1)
         t = torch.rand(a.batch, device=dev) * model.T_END
         qt, pt, target = model.fm_pair(q, p, qb, pb, t)
@@ -145,7 +147,7 @@ def main():
             r = {"step": step, "min": (time.time() - t0) / 60, "fm_loss": acc[0] / acc[2], "l_seg": acc[1] / acc[2]}
             acc[:] = 0
             if step % a.val_every == 0 or step == a.steps:
-                r.update(validate(net, table, d, val_idx, dev))
+                r.update(validate(net, table, d, val_idx, dev, n=a.points))
                 torch.save({"model": net.state_dict(), "width": a.width, "step": step, "config": vars(a)}, run / "model.pt")
             print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()}), flush=True)
             log.write(json.dumps(r) + "\n")
