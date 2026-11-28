@@ -7,7 +7,7 @@ each graph.
   stage1   pts [K1, N, 3], cam [K1, N], q [K1, 4]         -> q, p, seg [K1, N]   the solve from p = 0 (4 RK4 steps, 16
                                                                                evaluations) and the object logits
   stage2   pts [K2, N, 3], cam [K2, N], q [K2, 4]         -> q, p               the solve
-  refine   pts [K2, N, 3], q, p                           -> q, p               verifier.icp (6 steps), float32
+  refine   pts [K2, N, 3], q, p                           -> q, p               verifier.icp (3 steps; --refine-steps), float32
   score    pts [K2, N, 3], cam, q, p                      -> logit [K2]         the verifier
 These four are the model as it is written, with 4 Runge-Kutta steps. The same call writes stage1e (4 Euler steps)
 and stage2e (8 Euler steps) with the network rearranged for TensorRT (FastNet; same weights, same outputs; stage1f /
@@ -45,12 +45,13 @@ class Stage(nn.Module):
 
 
 class Refine(nn.Module):
-    def __init__(self, table):
+    def __init__(self, table, iters=propose.REFINE_STEPS):
         super().__init__()
+        self.iters = iters
         self.register_buffer("table", table)
 
     def forward(self, pts, q, p):
-        return V.icp(self.table, pts, q, p, export=True)
+        return V.icp(self.table, pts, q, p, iters=self.iters, export=True)
 
 
 class Score(nn.Module):
@@ -220,7 +221,7 @@ def idea_parts(out, ver, table, t):
 
 
 @torch.no_grad()
-def deploy(out, net, ver, table, t, pose_steps=None):
+def deploy(out, net, ver, table, t, pose_steps=None, stage1_steps=None, refine_steps=propose.REFINE_STEPS):
     """The graphs of the inference process (flow/live/trk_flow.cpp), with the solver steps of flow.propose:
       stage1e          position stage, 32 seeds          stage2e / stage2e1    pose stage, 4 positions / 1 position
       refine / refine1  refinement, 128 / 32 hypotheses   score / score1        verifier (FastVerifier), 128 / 32
@@ -230,11 +231,11 @@ def deploy(out, net, ver, table, t, pose_steps=None):
     s1, s2, rf, sc = (t[k][0] for k in ("stage1", "stage2", "refine", "score"))
     one = lambda d: {k: v[:ORIENT].contiguous() for k, v in d.items()}
     st = lambda n, seg, steps: Stage(n, table, seg, steps, "euler")
-    n1, n2 = propose.STAGE1_STEPS, pose_steps or propose.SOLVER_STEPS
+    n1, n2 = stage1_steps or propose.STAGE1_STEPS, pose_steps or propose.SOLVER_STEPS
     graphs = {"stage1e": (st(fast, True, n1), st(net, True, n1), s1, ["q", "p", "seg"]),
               "stage2e": (st(fast, False, n2), st(net, False, n2), s2, ["q", "p"]),
               "stage2e1": (st(fast, False, n2), st(net, False, n2), one(s2), ["q", "p"]),
-              "refine": (Refine(table), None, rf, ["q", "p"]), "refine1": (Refine(table), None, one(rf), ["q", "p"]),
+              "refine": (Refine(table, refine_steps), None, rf, ["q", "p"]), "refine1": (Refine(table, refine_steps), None, one(rf), ["q", "p"]),
               "score": (Score(fver, table), Score(ver, table), sc, ["logit"]), "score1": (Score(fver, table), Score(ver, table), one(sc), ["logit"])}
     for name, (m, ref, inp, outs) in graphs.items():
         if ref is not None:
@@ -245,7 +246,7 @@ def deploy(out, net, ver, table, t, pose_steps=None):
                 er, ep = pose_diff(got[0], got[1], want[0], want[1])
                 print(f"{name}: rearranged against the model, max {er.max():.4f} deg {ep.max():.4f} mm")
         export(m, inp, outs, out / f"{name}.onnx")
-    (out / "deploy.json").write_text(json.dumps({"stage1_steps": n1, "pose_steps": n2, "activation": type(net.local[1]).__name__ + ("(tanh)" if getattr(net.local[1], "approximate", "none") == "tanh" else "")}))
+    (out / "deploy.json").write_text(json.dumps({"stage1_steps": n1, "pose_steps": n2, "refine_steps": refine_steps, "activation": type(net.local[1]).__name__ + ("(tanh)" if getattr(net.local[1], "approximate", "none") == "tanh" else "")}))
 
 
 FAST = {"lin": dict(fold=False, layout="lin"), "linfold": dict(fold=True, layout="lin"),
@@ -461,6 +462,8 @@ def main():
     ap.add_argument("--ideas", action="store_true", help="export the verifier rearranged and the one-position graphs for timing instead")
     ap.add_argument("--deploy", action="store_true", help="export the graphs of the inference process (deploy()) instead; see flow/jetson_deploy.sh")
     ap.add_argument("--pose-steps", type=int, default=0, help="--deploy: Euler steps of the pose stage (0: the default of flow.propose)")
+    ap.add_argument("--stage1-steps", type=int, default=0, help="--deploy: Euler steps of the position stage (0: the default of flow.propose)")
+    ap.add_argument("--refine-steps", type=int, default=propose.REFINE_STEPS, help="--deploy: point-to-plane steps of the refinement")
     ap.add_argument("--model", default=propose.MODEL)
     ap.add_argument("--act", default="", choices=["", "tanh_gelu"], help="replace the activation of the flow network (model.set_activation)")
     ap.add_argument("--check", default="", help="comma-separated tags of trtexec runs to compare (no export)")
@@ -497,7 +500,7 @@ def main():
         er, ep = pose_diff(qx, px, r_ref["q"], r_ref["p"])
         print(f"scene {i} ({cat}): float32 refinement against float64: max {er.max():.4f} deg, {ep.max():.4f} mm", flush=True)
     if a.deploy:
-        return deploy(out, net, ver, table, first, a.pose_steps)
+        return deploy(out, net, ver, table, first, a.pose_steps, a.stage1_steps, a.refine_steps)
     if a.ideas:
         return idea_parts(out / "parts", ver, table, first)
     if a.fast_stages:

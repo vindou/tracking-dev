@@ -37,7 +37,7 @@ def load(d, arm, cats):
             return "correct" if ep < 10 and er < 10 else "wrong"
         ok = [r for r in rows if r["valid"] == "1" and r["state"] == "1"]
         first = ok[0] if ok else None
-        out.append(dict(scene=int(s["scene"]), cat=cats[int(s["scene"])], first=verdict(first) if first else "none",
+        out.append(dict(scene=int(s["scene"]), cat=cats[int(s["scene"])], showing=int(s.get("showing") or 0), first=verdict(first) if first else "none",
                         ms=(int(first["publish_time_mono_ns"]) - int(s["first_capture_mono_ns"])) / 1e6 if first else np.nan,
                         by_hint=int(first["by_hint"]) if first else 0,
                         last=verdict(rows[-1]) if rows and rows[-1]["valid"] == "1" and rows[-1]["state"] == "1" else "none"))
@@ -65,6 +65,10 @@ def main():
               f"   accepted from a hypothesis: {sum(r['by_hint'] for r in rs)}")
         print(f"  tracker cycle in search state, ms: p50 {np.median(search):.2f}, p99 {np.percentile(search, 99):.2f}, max {search.max():.1f}"
               + (f"   cycles that tried hypotheses: {len(hc)}, p50 {np.median(hc):.1f}, max {hc.max():.1f}" if len(hc) else ""))
+        for sh in sorted({r["showing"] for r in rs})[1:] and sorted({r["showing"] for r in rs}):      # trk_scenes --again: per showing
+            k = [r for r in rs if r["showing"] == sh]
+            tk = np.array([r["ms"] for r in k if r["first"] != "none"])
+            print(f"  showing {sh + 1}: {cnt(k, 'first'):>14s}   median {np.median(tk):5.0f} ms, p90 {np.percentile(tk, 90):.0f}   by hypothesis {sum(r['by_hint'] for r in k)}")
         for cat in scene.CATEGORIES:
             k = [r for r in rs if r["cat"] == cat]
             tk = np.array([r["ms"] for r in k if r["first"] != "none"])

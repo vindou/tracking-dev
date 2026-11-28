@@ -40,6 +40,9 @@ int fio_cloud(void* h, const uint16_t* a, const uint16_t* b, int stride, float* 
 int fio_read_cloud(void* h, int timeout_ms, int stride, float* P, uint8_t* C, int cap_points, FioPair* out);
 /* State of the tracker from the newest pose record: 0 search, 1 track, 2 lost; -1: no live tracker. */
 int fio_tracker_state(void* h);
+/* The pose of the record fio_tracker_state read last: filtered position of the object frame (rig frame, m),
+   orientation (w, x, y, z), capture time. Returns 1 if that cycle's pose passed the fit check, 0 if not, -1: no record. */
+int fio_tracker_pose(void* h, double position[3], double orientation[4], int64_t* meas_time_mono_ns);
 int fio_hints_open(void* h, char* err, int errlen);
 /* Publishes count hypotheses (T: count x 16 doubles, row-major T_rig_from_object; score: count floats), best first. */
 int fio_hints_publish(void* h, const FioPair* pair, int count, const double* T, const float* score, float prep_ms,

@@ -31,7 +31,8 @@ MIN_SCORE = 0.85
 # evaluations with the object logits). In PyTorch, through the tracker, 2 pose steps equal 4 Runge-Kutta steps in both
 # stages (33 evaluations) and 8, 6, 5, 4 and 3 Euler steps; through the Jetson engines they give fewer wrong poses
 # and more scenes without one than 4 (flow/README.md).
-SOLVER, SOLVER_STEPS, STAGE1_STEPS = "euler", 2, 4
+SOLVER, SOLVER_STEPS, STAGE1_STEPS = "euler", 2, 2
+REFINE_STEPS = 3       # point-to-plane steps before the verifier (verifier.icp; the verifier was trained after 6)
 
 
 def seeds_fps(P, k, rng, voxel=0.03, min_pts=4):
@@ -139,7 +140,7 @@ def race_solve(net, table, X, c, q, steps, schedule, score="inlier", verifier=No
 @torch.no_grad()
 def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_steps=SOLVER_STEPS, seed=0, trajectory=False,
             verifier=None, min_score=MIN_SCORE, solver=SOLVER, stage1_steps=STAGE1_STEPS, engine=None, race=None, race_score="inlier", step_power=1.0, prior=None,
-            center_shift=None, dedup=None, pose_solve=None):
+            center_shift=None, dedup=None, pose_solve=None, n_points=None, refine_steps=REFINE_STEPS, verifier_points=None):
     """Depth pair -> hypotheses. Dictionary: q, p (centroid, rig frame), T (4x4 rig-from-object) of the K hypotheses
     (refined, if there is a verifier), score (verifier, or None), objfrac (share of points the network calls
     object), groups (see group()), seeds, seed_end, centers, timings, and with trajectory = True the states of the
@@ -149,7 +150,9 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
     pose); center_shift (a vector added to the positions of the position stage: positions kept from an earlier
     proposal after the object moved); dedup (mm and degrees: after the refinement, hypotheses within this of an
     earlier one are not scored); race (race_solve); pose_solve (a function (pts, cam, q) -> q, p that replaces the
-    solve of the pose stage: flow/fewstep.py).
+    solve of the pose stage: flow/fewstep.py); n_points (the first n of the 512 random points of each set, for both
+    stages, the refinement and the verifier); refine_steps (point-to-plane steps before the verifier);
+    verifier_points (the verifier alone sees the first n points).
     With an engine the networks are not run here: engine.stage1(pts, cam, q) -> q, p, seg and
     engine.stage2(pts [centres, N, 3], cam, rep, q) -> refined q, p and scores (flow/trt_eval.py: TensorRT on the
     Jetson); objfrac of the hypotheses is then zero."""
@@ -169,7 +172,8 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
         return (((torch.sigmoid(seg) > 0.5) & ok).float().sum(1) / ok.float().sum(1).clamp_min(1)).cpu().numpy()
 
     # stage 1
-    X, c, ok = point_sets(P, C, S, rng, dev, g)
+    cut = lambda X, c, ok: (X[:, :n_points], c[:, :n_points], ok[:, :n_points]) if n_points else (X, c, ok)
+    X, c, ok = cut(*point_sets(P, C, S, rng, dev, g))
     t1 = time.perf_counter()
     qb = geom.qrand(len(S), dev, g)                   # starts: a random rotation at the seed
     if engine is not None:
@@ -198,7 +202,7 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
         cen = cen + np.asarray(center_shift, np.float64)[None]
     # stage 2
     Q0, _ = orientations(n_orient)
-    X, c, ok = point_sets(P, C, cen, rng, dev, g)
+    X, c, ok = cut(*point_sets(P, C, cen, rng, dev, g))
     rep = np.repeat(np.arange(len(cen)), n_orient)
     K = len(rep)
     t3 = time.perf_counter()
@@ -221,7 +225,7 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
             out["evals"] = solver_steps * K
         score = None
         if verifier is not None:        # refine every hypothesis on its points, then judge the refined pose
-            qe, pe = V.icp(table, X[rep], qe, pe)
+            qe, pe = V.icp(table, X[rep], qe, pe, iters=refine_steps)
             if dedup:       # score one of every set of refined hypotheses that agree within dedup mm and degrees
                 qn, pn = qe.cpu().numpy().astype(np.float64), pe.cpu().numpy().astype(np.float64) + cen[rep]
                 cosmin, keep = np.cos(np.radians(dedup) / 2), []
@@ -232,7 +236,8 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
                 qe, pe, rep, trajectory = qe[kt], pe[kt], rep[keep], False
                 K = len(rep)
             out["scored"] = K
-            score = torch.sigmoid(verifier(table, X[rep], c[rep], qe, pe)).cpu().numpy()
+            nv = verifier_points or X.shape[1]
+            score = torch.sigmoid(verifier(table, X[rep][:, :nv], c[rep][:, :nv], qe, pe)).cpu().numpy()
         of = objfrac(X[rep], c[rep], ok[rep], qe, pe)
     q, p = qe.cpu().numpy().astype(np.float64), pe.cpu().numpy().astype(np.float64) + cen[rep]
     t4 = time.perf_counter()
@@ -336,6 +341,10 @@ def main():
     ap.add_argument("--center-shift", type=float, default=0.0, help="mm: move the positions of the position stage by this much in a random direction")
     ap.add_argument("--dedup", type=float, default=0.0, help="mm and degrees: score one of every set of refined hypotheses that agree within this")
     ap.add_argument("--pose-run", default="", help="a checkpoint of flow.fewstep for the pose stage (with --solver-steps)")
+    ap.add_argument("--seed-offset", type=int, default=0, help="other random numbers (seed points, point sets, start rotations) for every scene")
+    ap.add_argument("--points", type=int, default=0, help="points per set (0: as the network was trained, 512 for the frozen model)")
+    ap.add_argument("--refine-steps", type=int, default=REFINE_STEPS)
+    ap.add_argument("--verifier-points", type=int, default=0, help="points the verifier sees (0: all of the set)")
     ap.add_argument("--dump", action="store_true", help="also write <eval>/hyp.pkl: all hypotheses and their flow states (flow.simulate)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     a = ap.parse_args()
@@ -348,6 +357,7 @@ def main():
         from . import fewstep
         pose_solve, name = fewstep.load_pose(ROOT / a.pose_run, net, table, dev, a.solver_steps)
         print("pose stage:", name, flush=True)
+    points = a.points or (net.n_points if net.n_points != model.N_POINTS else None)
     rig = scene.Rig()
     dump = [] if a.dump else None
     stats = {"evals": [], "scored": []}
@@ -366,10 +376,11 @@ def main():
 
     def run(i, depth):
         h = propose(net, table, rig, depth, dev, k=a.k, centers=a.centers, n_orient=a.orient,
-                    solver_steps=a.solver_steps, seed=i, verifier=ver, min_score=a.min_score,
+                    solver_steps=a.solver_steps, seed=i + 100003 * a.seed_offset, verifier=ver, min_score=a.min_score,
                     solver=a.solver, stage1_steps=a.stage1_steps or None, trajectory=a.dump,
                     race=[tuple(int(v) for v in s.split(":")) for s in a.race.split(",")] if a.race else None,
-                    race_score=a.race_score, step_power=a.step_power, dedup=a.dedup or None, pose_solve=pose_solve, **extra(i))
+                    race_score=a.race_score, step_power=a.step_power, dedup=a.dedup or None, pose_solve=pose_solve,
+                    n_points=points, refine_steps=a.refine_steps, verifier_points=a.verifier_points or None, **extra(i))
         for k in stats:
             stats[k].append(h.get(k, 0))
         return h

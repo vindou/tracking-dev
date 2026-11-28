@@ -1,10 +1,27 @@
 // trk_flow: the inference process of the flow module on the Jetson. Depth pairs -> pose hypotheses for the tracker in
 // search state (hint buffer, tracker/DESIGN.md section 13).
 //
-//   trk_flow --config ~/tracker/config/tracker.json --engines DIR [--tag fp16] [--always] [--status 10]      live
+//   trk_flow --config ~/tracker/config/tracker.json --engines DIR [--tag fp16] [--refine-tag TAG] [--always] [--status 10]      live
+//            (--refine-tag: the precision of the refinement engines alone, e.g. fp32)
 //   trk_flow --config ... --engines DIR --scenes scenes.bin --out hints.bin [--limit N]                       a scenes file
 //            [--step K] [--gap-ms G] [--probe]     every K-th scene, a pause after each, and per scene the GPU and
 //                                                  CPU clock and the core before and after (flow/jetson_contention.sh)
+//            [--seed-offset N]                     other random numbers for every scene
+//            [--dump FILE]                         inputs and outputs of every engine per scene (flow/replay.py)
+//            [--prior-mm X]                        no position stage: the only position is the true one moved by X mm
+//            [--center-shift-mm X]                 the positions of the position stage moved by X mm
+//            [--extra-mm X]                        the true position moved by X mm as a further position (as --extra-ms live)
+// Live options (flow/README.md, "Engine checks and speed variants"):
+//   --extra-ms T    (default 1500; 0: off) while the tracker's last accepted pose is younger than T ms, its position is a
+//                   further position of every proposal whose position stage gives two or more positions without one
+//                   within 30 mm of it (with four, it replaces the weakest). Costs no time.
+//   --prior-ms T    (off by default) the first proposal after the tracker lost the object, if its last accepted pose is younger than
+//                   T ms: no position stage, the position of that pose, 32 hypotheses (one-position engines)
+//   --keepalive-ms K  while waiting (tracker not searching; scenes file: during --gap-ms), one small engine run every
+//                   K ms, so that the GPU does not fall into its slower state (after 50 to 100 ms without work)
+//   --reuse-ms T    (off by default)
+//                   after a proposal that gave hypotheses, the next one within T ms keeps its positions (no position
+//                   stage); the one after that computes them again
 //
 // Live: while the tracker is in search state (newest pose record; --always: regardless of the tracker), take the
 // newest pair, compute the hypotheses and publish up to 16, best first, with the capture time of the pair. The
@@ -13,7 +30,7 @@
 //   2. seeds: farthest-point selection of 32 among the centres of the occupied 3 cm cells (cells with >= 4 points)
 //   3. position stage (engine stage1e): per seed 512 random points within 0.16 m and a random start rotation; the
 //      end positions are grouped (30 mm) and the 4 groups with the most object points become the positions
-//   4. pose stage (engines stage2e, refine, score): per position 32 start orientations; flow, 6 point-to-plane steps,
+//   4. pose stage (engines stage2e, refine, score): per position 32 start orientations; flow, point-to-plane steps (3 in the deployed engines),
 //      verifier. The three engines share their buffers on the device. With a single position (a scene with nothing
 //      but the object) the engines stage2e1, refine1, score1 for 32 hypotheses run instead, if DIR has them
 //      (flow/jetson_deploy.sh); the result is the same, the 96 copies are not computed.
@@ -123,24 +140,39 @@ struct Hints {
     int count = 0, hypotheses = 0;
     double T[NHINT][16];
     float score[NHINT];
-    double prep_ms = 0, net_ms = 0, post_ms = 0, net1_ms = 0;   // net1: the position stage, part of net
+    double prep_ms = 0, net_ms = 0, post_ms = 0;
+    double net1_ms = 0, net2_ms = 0, refine_ms = 0, score_ms = 0;   // parts of net: position stage, pose stage, refinement, verifier
+    int positions = 0;
+    int extra = 0;   // 1: the further position (Extra::extra) was among them
+};
+
+// Experimental inputs of a proposal (scenes mode, and the live options --prior-ms and --reuse-ms).
+struct Extra {
+    const double* prior = nullptr;   // a position (rig frame): the position stage is skipped
+    const double* shift = nullptr;   // added to the positions of the position stage
+    const double* extra = nullptr;   // a further position next to those of the position stage (see Proposer::propose)
+    bool reuse = false;              // the positions of the previous proposal, no position stage
+    FILE* dump = nullptr;            // one record per proposal (flow/replay.py reads it)
 };
 
 class Proposer {
 public:
-    bool init(const std::string& dir, const std::string& tag, const FioInfo& info) {
+    // One run of the smallest engine on whatever its buffers hold (about 4 ms): keeps the GPU out of the slower state it
+    // falls into after 50 to 100 ms without work (flow/jetson_idle.sh). The result is not used.
+    void keepalive() { (one_ ? score1_ : score_).run(); }
+    bool init(const std::string& dir, const std::string& tag, const std::string& refine_tag, const FioInfo& info) {
         info_ = info;
         rt_.reset(nvinfer1::createInferRuntime(logger_));
         const char* graphs[4] = {"stage1e", "stage2e", "refine", "score"};
         Net* nets[4] = {&stage1_, &stage2_, &refine_, &score_};
         for (int i = 0; i < 4; i++)
-            if (!nets[i]->load(*rt_, dir + "/" + graphs[i] + "." + tag + ".engine")) return false;
+            if (!nets[i]->load(*rt_, dir + "/" + graphs[i] + "." + (i == 2 ? refine_tag : tag) + ".engine")) return false;
         const char* graphs1[3] = {"stage2e1", "refine1", "score1"};
         Net* nets1[3] = {&stage2one_, &refine1_, &score1_};
         one_ = true;
-        for (const char* g : graphs1) one_ = one_ && std::ifstream(dir + "/" + g + "." + tag + ".engine").good();
+        for (int i = 0; i < 3; i++) one_ = one_ && std::ifstream(dir + "/" + graphs1[i] + "." + (i == 1 ? refine_tag : tag) + ".engine").good();
         for (int i = 0; i < 3 && one_; i++)
-            if (!nets1[i]->load(*rt_, dir + "/" + graphs1[i] + "." + tag + ".engine")) return false;
+            if (!nets1[i]->load(*rt_, dir + "/" + graphs1[i] + "." + (i == 1 ? refine_tag : tag) + ".engine")) return false;
         // device buffers; the pose stage, the refinement and the verifier share points, cameras and poses
         d1_pts_ = dev_alloc(K1 * NP * 3); d1_cam_ = dev_alloc(K1 * NP); d1_q_ = dev_alloc(K1 * 4);
         d1_qo_ = dev_alloc(K1 * 4); d1_po_ = dev_alloc(K1 * 3); d1_seg_ = dev_alloc(K1 * NP);
@@ -183,14 +215,25 @@ public:
     }
 
     // Cloud (n points, rig frame, camera 0 / 1) -> hints.
-    void propose(const float* P, const uint8_t* C, int n, uint64_t seed, Hints& out) {
+    void propose(const float* P, const uint8_t* C, int n, uint64_t seed, Hints& out, const Extra& ex = Extra()) {
         const double t0 = now_ms();
         out = Hints();
         rng_.seed(seed);
         build_grid(P, n);
-        const int ns = seeds(P);
+        const bool skip1 = ex.prior || (ex.reuse && last_nc_ > 0);
+        int ns = 0, nc = 0;
+        double cen[CENTERS][3], of[K1] = {0};
+        int32_t nreal[K1] = {0};
+        double t1 = t0, t2 = t0;
+        if (ex.prior) {
+            nc = 1;
+            for (int a = 0; a < 3; a++) cen[0][a] = ex.prior[a];
+        } else if (skip1) {
+            nc = last_nc_;
+            std::memcpy(cen, last_cen_, sizeof cen);
+        } else {
+        ns = seeds(P);
         if (ns == 0) return;
-        int nreal[K1];
         for (int i = 0; i < K1; i++) {
             const int src = i < ns ? i : 0;   // fixed shape: the rows after the last seed are copies of the first
             if (i < ns) nreal[i] = point_set(P, C, seed_[i].data(), &h1_pts_[std::size_t(i) * NP * 3], &h1_cam_[std::size_t(i) * NP]);
@@ -203,13 +246,13 @@ public:
             norm = std::sqrt(norm);
             for (int j = 0; j < 4; j++) h1_q_[std::size_t(i) * 4 + j] = q[j] / norm;
         }
-        const double t1 = now_ms();
+        t1 = now_ms();
         upload(d1_pts_, h1_pts_.data(), h1_pts_.size()); upload(d1_cam_, h1_cam_.data(), h1_cam_.size()); upload(d1_q_, h1_q_.data(), h1_q_.size());
         stage1_.run();
         download(h1_po_.data(), d1_po_, h1_po_.size()); download(h1_seg_.data(), d1_seg_, h1_seg_.size());
-        const double t2 = now_ms();
+        t2 = now_ms();
         // end positions, share of object points, groups of end positions
-        double of[K1], e[K1][3];
+        double e[K1][3];
         for (int i = 0; i < ns; i++) {
             int obj = 0;
             for (int j = 0; j < nreal[i]; j++) obj += h1_seg_[std::size_t(i) * NP + j] > 0;
@@ -235,8 +278,7 @@ public:
         int cl[K1];
         for (int c = 0; c < ncl; c++) cl[c] = c;
         std::stable_sort(cl, cl + ncl, [&](int a, int b) { return weight[a] > weight[b]; });
-        const int nc = std::min(ncl, CENTERS);
-        double cen[CENTERS][3];
+        nc = std::min(ncl, CENTERS);
         for (int c = 0; c < nc; c++) {
             double w = 0, s[3] = {0, 0, 0};
             for (int i = 0; i < ns; i++)
@@ -245,7 +287,25 @@ public:
                     w += wi;
                     for (int a = 0; a < 3; a++) s[a] += wi * e[i][a];
                 }
-            for (int a = 0; a < 3; a++) cen[c][a] = s[a] / w;
+            for (int a = 0; a < 3; a++) cen[c][a] = s[a] / w + (ex.shift ? ex.shift[a] : 0.0);
+        }
+        last_nc_ = nc;
+        std::memcpy(last_cen_, cen, sizeof cen);
+        // A further position (the tracker's last pose): only if the position stage is undecided (two or more positions,
+        // so the engines for 128 hypotheses run anyway and it costs no time) and none of its positions is within
+        // 30 mm. With four positions it takes the place of the weakest.
+        if (ex.extra && nc >= 2) {
+            bool have = false;
+            for (int c = 0; c < nc; c++) {
+                const double d[3] = {cen[c][0] - ex.extra[0], cen[c][1] - ex.extra[1], cen[c][2] - ex.extra[2]};
+                have = have || std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < CENTER_M;
+            }
+            if (!have) {
+                const int c = nc < CENTERS ? nc++ : CENTERS - 1;
+                for (int a = 0; a < 3; a++) cen[c][a] = ex.extra[a];
+                out.extra = 1;
+            }
+        }
         }
         // pose stage: the point set of each position, 32 times
         const bool single = one_ && nc == 1;
@@ -267,11 +327,35 @@ public:
         }
         const double t3 = now_ms();
         upload(d2_pts_, h2_pts_.data(), rows * NP * 3); upload(d2_cam_, h2_cam_.data(), rows * NP);
+        const double ta = now_ms();
         (single ? stage2one_ : stage2_).run();
+        const double tb = now_ms();
         (single ? refine1_ : refine_).run();
+        const double tc = now_ms();
         (single ? score1_ : score_).run();
+        const double td = now_ms();
         download(h2_q_.data(), d2_qb_, rows * 4); download(h2_p_.data(), d2_pb_, rows * 3); download(h2_logit_.data(), d2_logit_, rows);
         const double t4 = now_ms();
+        if (ex.dump) {   // int32: seeds, positions, rows, real points per seed; float32: the arrays below (fixed sizes; rows beyond the counts are not meaningful)
+            const int32_t head[3] = {ns, nc, int32_t(rows)};
+            std::fwrite(head, 4, 3, ex.dump);
+            std::fwrite(nreal, 4, K1, ex.dump);
+            float f[K1 * 3 + K1 + CENTERS * 3];
+            for (int i = 0; i < K1; i++)
+                for (int a = 0; a < 3; a++) f[i * 3 + a] = seed_[i][std::size_t(a)];
+            for (int i = 0; i < K1; i++) f[K1 * 3 + i] = float(of[i]);
+            for (int c = 0; c < CENTERS; c++)
+                for (int a = 0; a < 3; a++) f[K1 * 4 + c * 3 + a] = float(cen[c][a]);
+            std::fwrite(f, 4, sizeof f / 4, ex.dump);
+            std::fwrite(h1_pts_.data(), 4, h1_pts_.size(), ex.dump); std::fwrite(h1_cam_.data(), 4, h1_cam_.size(), ex.dump);
+            std::fwrite(h1_q_.data(), 4, h1_q_.size(), ex.dump); std::fwrite(h1_po_.data(), 4, h1_po_.size(), ex.dump);
+            for (int c = 0; c < CENTERS; c++) std::fwrite(&h2_pts_[std::size_t(c) * ORIENT * NP * 3], 4, NP * 3, ex.dump);
+            for (int c = 0; c < CENTERS; c++) std::fwrite(&h2_cam_[std::size_t(c) * ORIENT * NP], 4, NP, ex.dump);
+            std::vector<float> qa(K2 * 4), pa(K2 * 3);
+            download(qa.data(), d2_qa_, rows * 4); download(pa.data(), d2_pa_, rows * 3);
+            std::fwrite(qa.data(), 4, qa.size(), ex.dump); std::fwrite(pa.data(), 4, pa.size(), ex.dump);
+            std::fwrite(h2_q_.data(), 4, K2 * 4, ex.dump); std::fwrite(h2_p_.data(), 4, K2 * 3, ex.dump); std::fwrite(h2_logit_.data(), 4, K2, ex.dump);
+        }
         // hypotheses above the minimum score, best first; one per group of agreeing hypotheses
         const int K = nc * ORIENT;
         int good[K2], ng = 0;
@@ -319,6 +403,10 @@ public:
         out.prep_ms = (t1 - t0) + (t3 - t2);
         out.net_ms = (t2 - t1) + (t4 - t3);
         out.net1_ms = t2 - t1;
+        out.net2_ms = tb - ta;
+        out.refine_ms = tc - tb;
+        out.score_ms = td - tc;
+        out.positions = nc;
         out.post_ms = t5 - t4;
     }
 
@@ -403,6 +491,8 @@ private:
     std::unique_ptr<nvinfer1::IRuntime> rt_;
     Net stage1_, stage2_, refine_, score_, stage2one_, refine1_, score1_;
     bool one_ = false;   // the one-position engines are there
+    int last_nc_ = 0;    // the positions of the last proposal that ran the position stage
+    double last_cen_[CENTERS][3] = {};
     FioInfo info_{};
     void *d1_pts_ = nullptr, *d1_cam_ = nullptr, *d1_q_ = nullptr, *d1_qo_ = nullptr, *d1_po_ = nullptr, *d1_seg_ = nullptr;
     void *d2_pts_ = nullptr, *d2_cam_ = nullptr, *d2_q0_ = nullptr, *d2_qa_ = nullptr, *d2_pa_ = nullptr, *d2_qb_ = nullptr, *d2_pb_ = nullptr, *d2_logit_ = nullptr;
@@ -450,9 +540,11 @@ double quantile(std::vector<double> v, double q) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    std::string config = "/home/gchang/tracker/config/tracker.json", engines = ".", tag = "fp16", scenes, out = "hints.bin";
+    std::string config = "/home/gchang/tracker/config/tracker.json", engines = ".", tag = "fp16", refine_tag, scenes, out = "hints.bin";
     bool always = false, probe = false;
-    long step = 1, gap_ms = 0;
+    long step = 1, gap_ms = 0, seed_offset = 0, keepalive_ms = 0;
+    double prior_mm = -1, shift_mm = 0, extra_mm = -1, prior_ms = 0, extra_ms = 1500, reuse_ms = 0;
+    std::string dump;
     double status_s = 10;
     long limit = 0;
     for (int i = 1; i < argc; i++) {
@@ -463,12 +555,22 @@ int main(int argc, char** argv) {
         else if (a == "--config") config = argv[++i];
         else if (a == "--engines") engines = argv[++i];
         else if (a == "--tag") tag = argv[++i];
+        else if (a == "--refine-tag") refine_tag = argv[++i];
         else if (a == "--status") status_s = std::atof(argv[++i]);
         else if (a == "--scenes") scenes = argv[++i];
         else if (a == "--out") out = argv[++i];
         else if (a == "--limit") limit = std::atol(argv[++i]);
         else if (a == "--step") step = std::max(1L, std::atol(argv[++i]));
         else if (a == "--gap-ms") gap_ms = std::atol(argv[++i]);
+        else if (a == "--keepalive-ms") keepalive_ms = std::atol(argv[++i]);
+        else if (a == "--seed-offset") seed_offset = std::atol(argv[++i]);
+        else if (a == "--dump") dump = argv[++i];
+        else if (a == "--prior-mm") prior_mm = std::atof(argv[++i]);
+        else if (a == "--extra-mm") extra_mm = std::atof(argv[++i]);
+        else if (a == "--extra-ms") extra_ms = std::atof(argv[++i]);
+        else if (a == "--center-shift-mm") shift_mm = std::atof(argv[++i]);
+        else if (a == "--prior-ms") prior_ms = std::atof(argv[++i]);
+        else if (a == "--reuse-ms") reuse_ms = std::atof(argv[++i]);
         else { std::fprintf(stderr, "usage: %s --config FILE --engines DIR [--tag fp16] [--always] [--status S] [--scenes FILE --out FILE [--limit N]]\n", argv[0]); return 2; }
     }
     char err[512] = "";
@@ -477,8 +579,9 @@ int main(int argc, char** argv) {
     FioInfo info;
     fio_info(fio, &info);
     std::unique_ptr<Proposer> prop(new Proposer());
-    if (!prop->init(engines, tag, info)) return 4;
-    std::printf("flow: engines %s (%s)%s\n", engines.c_str(), tag.c_str(), prop->one_position() ? ", with the one-position engines" : "");
+    if (refine_tag.empty()) refine_tag = tag;
+    if (!prop->init(engines, tag, refine_tag, info)) return 4;
+    std::printf("flow: engines %s (%s, refinement %s)%s\n", engines.c_str(), tag.c_str(), refine_tag.c_str(), prop->one_position() ? ", with the one-position engines" : "");
     std::vector<float> P(std::size_t(MAX_CLOUD) * 3);
     std::vector<uint8_t> C(MAX_CLOUD);
     std::unique_ptr<Hints> hints(new Hints());
@@ -501,8 +604,11 @@ int main(int argc, char** argv) {
         const uint32_t head[3] = {1, uint32_t((count + step - 1) / step), NHINT};
         std::fwrite("TRKHINTS", 1, 8, fo);
         std::fwrite(head, 4, 3, fo);
-        std::fprintf(ft, "scene,cloud_ms,prep_ms,net_ms,post_ms,points,hints%s\n", probe ? ",net1_ms,gpu_hz_before,gpu_hz_after,core_before,core_after,cpu_khz_before,cpu_khz_after" : "");
+        std::fprintf(ft, "scene,cloud_ms,prep_ms,net_ms,post_ms,points,hints,positions,net1_ms,net2_ms,refine_ms,score_ms%s\n",
+                     probe ? ",gpu_hz_before,gpu_hz_after,core_before,core_after,cpu_khz_before,cpu_khz_after" : "");
         std::vector<double> total;
+        FILE* fd = dump.empty() ? nullptr : std::fopen(dump.c_str(), "wb");
+        if (!dump.empty() && !fd) { std::fprintf(stderr, "error: cannot write %s\n", dump.c_str()); return 3; }
         for (uint32_t s = 0; s < count; s++) {
             double truth[16];
             if (s % step != 0) {
@@ -517,22 +623,44 @@ int main(int argc, char** argv) {
             const double t0 = now_ms();
             const int np = fio_cloud(fio, a.data(), b.data(), STRIDE, P.data(), C.data(), MAX_CLOUD);
             const double t_cloud = now_ms() - t0;
-            prop->propose(P.data(), C.data(), np, s, *hints);
+            Extra ex;
+            ex.dump = fd;
+            double move[3] = {0, 0, 0}, prior[3];
+            if (prior_mm >= 0 || shift_mm > 0 || extra_mm >= 0) {   // a random direction per scene; the true position of the model centroid
+                std::mt19937_64 r(900000 + s);
+                std::normal_distribution<double> g(0.0, 1.0);
+                double norm = 0;
+                for (double& v : move) { v = g(r); norm += v * v; }
+                for (double& v : move) v *= (prior_mm >= 0 ? prior_mm : extra_mm >= 0 ? extra_mm : shift_mm) * 1e-3 / std::sqrt(norm);
+                for (int a = 0; a < 3; a++)
+                    prior[a] = truth[a * 4] * info.centroid[0] + truth[a * 4 + 1] * info.centroid[1] + truth[a * 4 + 2] * info.centroid[2] + truth[a * 4 + 3] + move[a];
+                if (prior_mm >= 0) ex.prior = prior;
+                else if (extra_mm >= 0) ex.extra = prior;
+                else ex.shift = move;
+            }
+            prop->propose(P.data(), C.data(), np, uint64_t(s) + 100003ULL * uint64_t(seed_offset), *hints, ex);
             const uint32_t nh = uint32_t(hints->count);
             double zero[16] = {0};
             std::fwrite(&nh, 4, 1, fo);
             for (int k = 0; k < NHINT; k++) std::fwrite(k < hints->count ? hints->T[k] : zero, 8, 16, fo);
-            std::fprintf(ft, "%u,%.3f,%.3f,%.3f,%.3f,%d,%d", s, t_cloud, hints->prep_ms, hints->net_ms, hints->post_ms, np, hints->count);
+            std::fprintf(ft, "%u,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%.3f,%.3f,%.3f,%.3f", s, t_cloud, hints->prep_ms, hints->net_ms, hints->post_ms, np, hints->count,
+                         hints->positions, hints->net1_ms, hints->net2_ms, hints->refine_ms, hints->score_ms);
             if (probe) {
                 const Probe pa = Probe::now();
-                std::fprintf(ft, ",%.3f,%ld,%ld,%d,%d,%ld,%ld", hints->net1_ms, pb.gpu_hz, pa.gpu_hz, pb.core, pa.core, pb.cpu_khz, pa.cpu_khz);
+                std::fprintf(ft, ",%ld,%ld,%d,%d,%ld,%ld", pb.gpu_hz, pa.gpu_hz, pb.core, pa.core, pb.cpu_khz, pa.cpu_khz);
             }
             std::fprintf(ft, "\n");
-            if (gap_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
+            if (gap_ms > 0 && keepalive_ms > 0) {
+                for (long left = gap_ms; left > 0; left -= keepalive_ms) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(std::min(left, keepalive_ms)));
+                    if (left > keepalive_ms) prop->keepalive();
+                }
+            } else if (gap_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
             total.push_back(t_cloud + hints->prep_ms + hints->net_ms + hints->post_ms);
         }
         std::fclose(fo);
         std::fclose(ft);
+        if (fd) std::fclose(fd);
         std::printf("%zu scenes -> %s; ms per scene: median %.1f, p90 %.1f, max %.1f\n", total.size(), out.c_str(), quantile(total, 0.5),
                     quantile(total, 0.9), quantile(total, 1.0));
         fio_close(fio);
@@ -547,7 +675,12 @@ int main(int argc, char** argv) {
     std::printf("flow: hint buffer %s, pair buffer %s, %s\n", info.hint_buffer, info.pair_buffer,
                 always ? "always" : "while the tracker is in search state");
     bool attached = false;
-    uint64_t n_prop = 0, n_hint = 0, n_empty = 0;
+    uint64_t n_prop = 0, n_hint = 0, n_empty = 0, n_prior = 0, n_prior_hint = 0, n_reuse = 0, n_extra = 0;
+    double last_c[3] = {0, 0, 0}, t_full = -1e18;   // centroid position of the tracker's last accepted pose; time of the last full proposal with hypotheses
+    int64_t last_ns = 0;
+    bool prior_pending = false, can_reuse = false;
+    double t_gpu = now_ms();   // end of the last work on the GPU
+    uint64_t n_keep = 0;
     std::vector<double> v_prep, v_net, v_post, v_lat;
     for (auto* v : {&v_prep, &v_net, &v_post, &v_lat}) v->reserve(4096);
     const double t_start = now_ms();
@@ -558,8 +691,9 @@ int main(int argc, char** argv) {
         if (now - t_status >= status_s * 1e3) {
             t_status = now;
             if (!v_net.empty())
-                std::printf("[flow +%.0fs] proposals %" PRIu64 " (with hints %" PRIu64 ", empty cloud %" PRIu64 ") | ms p50: cloud+prep %.1f, "
-                            "networks %.0f, grouping %.2f, capture->publish %.0f (p90 %.0f)\n", (now - t_start) / 1e3, n_prop, n_hint, n_empty,
+                std::printf("[flow +%.0fs] proposals %" PRIu64 " (with hints %" PRIu64 ", empty cloud %" PRIu64 ", from the last pose %" PRIu64 " (with hints %" PRIu64
+                            "), kept positions %" PRIu64 ", with the last position added %" PRIu64 ") | ms p50: cloud+prep %.1f, networks %.0f, grouping %.2f, capture->publish %.0f (p90 %.0f)\n",
+                            (now - t_start) / 1e3, n_prop, n_hint, n_empty, n_prior, n_prior_hint, n_reuse, n_extra,
                             quantile(v_prep, 0.5), quantile(v_net, 0.5), quantile(v_post, 0.5), quantile(v_lat, 0.5), quantile(v_lat, 0.9));
             else
                 std::printf("[flow +%.0fs] proposals %" PRIu64 " (idle: tracker state %d, pair buffer %s)\n", (now - t_start) / 1e3, n_prop,
@@ -574,7 +708,22 @@ int main(int argc, char** argv) {
             attached = true;
             std::printf("[flow] pair buffer attached: %s\n", err);
         }
-        if (!always && fio_tracker_state(fio) != 0) {
+        const int state = fio_tracker_state(fio);
+        if ((prior_ms > 0 || extra_ms > 0) && state == 1) {   // remember the last accepted pose while the tracker tracks
+            double pos[3], q[4];
+            int64_t ns = 0;
+            if (fio_tracker_pose(fio, pos, q, &ns) == 1) {
+                const double w = q[0], x = q[1], y = q[2], z = q[3], *c = info.centroid;
+                last_c[0] = pos[0] + (1 - 2 * (y * y + z * z)) * c[0] + 2 * (x * y - z * w) * c[1] + 2 * (x * z + y * w) * c[2];
+                last_c[1] = pos[1] + 2 * (x * y + z * w) * c[0] + (1 - 2 * (x * x + z * z)) * c[1] + 2 * (y * z - x * w) * c[2];
+                last_c[2] = pos[2] + 2 * (x * z - y * w) * c[0] + 2 * (y * z + x * w) * c[1] + (1 - 2 * (x * x + y * y)) * c[2];
+                last_ns = ns;
+                prior_pending = true;
+            }
+        }
+        if (!always && state != 0) {
+            can_reuse = false;
+            if (keepalive_ms > 0 && now - t_gpu >= double(keepalive_ms)) { prop->keepalive(); t_gpu = now_ms(); n_keep++; }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -587,7 +736,17 @@ int main(int argc, char** argv) {
         if (rc != 0) continue;
         const double t_cloud = double(fio_mono_ns() - pair.read_done_mono_ns) / 1e6;
         if (pair.points < 50) { n_empty++; continue; }
-        prop->propose(P.data(), C.data(), pair.points, pair.pair_seq, *hints);
+        Extra ex;
+        if (prior_pending && double(pair.meas_time_mono_ns - last_ns) < prior_ms * 1e6) ex.prior = last_c;
+        else if (can_reuse && now_ms() - t_full < reuse_ms) ex.reuse = true;
+        if (!ex.prior && !ex.reuse && last_ns != 0 && double(pair.meas_time_mono_ns - last_ns) < extra_ms * 1e6) ex.extra = last_c;
+        prior_pending = false;
+        prop->propose(P.data(), C.data(), pair.points, pair.pair_seq, *hints, ex);
+        t_gpu = now_ms();
+        n_extra += hints->extra;
+        if (ex.prior) { n_prior++; n_prior_hint += hints->count > 0; }
+        else if (ex.reuse) { n_reuse++; can_reuse = false; }
+        else { can_reuse = reuse_ms > 0 && hints->count > 0; t_full = now_ms(); }
         fio_hints_publish(fio, &pair, hints->count, &hints->T[0][0], hints->score, float(hints->prep_ms + t_cloud), float(hints->net_ms),
                           float(hints->post_ms), hints->hypotheses);
         n_prop++;
@@ -600,6 +759,6 @@ int main(int argc, char** argv) {
         }
     }
     fio_close(fio);
-    std::printf("flow: stopped after %" PRIu64 " proposals\n", n_prop);
+    std::printf("flow: stopped after %" PRIu64 " proposals, %" PRIu64 " keep-alive runs\n", n_prop, n_keep);
     return 0;
 }
