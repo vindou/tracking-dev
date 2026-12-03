@@ -60,7 +60,7 @@ def main():
     ap.add_argument("--reg-inputs", default="interp", choices=["interp", "source"])
     ap.add_argument("--form", default="extrinsic", choices=["extrinsic", "intrinsic"], help="btm: transport term in R^12 or as geodesic distance")
     ap.add_argument("--jvp", default="jvp", choices=["jvp", "fd"], help="btm: directional derivative by forward mode or by central difference")
-    ap.add_argument("--adaptive-p", type=float, default=0.0, help="btm, not the base objective: adaptive weight exponent")
+    ap.add_argument("--adaptive-p", type=float, default=0.0, help="btm, rmf; not the base objectives: adaptive weight exponent")
     ap.add_argument("--anchor", default="", help="btm, not the base objective: 's_min,weight' of the anchor term")
     ap.add_argument("--times", default="end", choices=["end", "pair"], help="rmf: intervals up to the data only, or any interval (second time input)")
     ap.add_argument("--cov", default="exact", choices=["exact", "none"], help="rmf: covariant derivative with the connection term of the body frame, or without (the paper's rule)")
@@ -119,7 +119,7 @@ def main():
             loss, st = btm.btm_loss(disp, qs, ps, xi, q1, p1, a.eta, a.lam, a.jvp, a.form, a.adaptive_p,
                                     (anchor[0], anchor[1], s) if anchor else None)
         elif a.kind == "rmf":
-            l1, l2, st = rmf.rmf_loss(rmf.net_vel(net, table, b["P"], b["cam"], pair), qs, ps, xi, s, dlen, a.cov, a.rmf_form, (q1, p1))
+            l1, l2, st = rmf.rmf_loss(rmf.net_vel(net, table, b["P"], b["cam"], pair), qs, ps, xi, s, dlen, a.cov, a.rmf_form, (q1, p1), adaptive_p=a.adaptive_p)
             loss = l1 + l2
         else:
             loss, st = btm.reg_loss(disp, *((qs, ps) if a.reg_inputs == "interp" else (q0, p0)), q1, p1)

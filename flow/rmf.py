@@ -102,7 +102,7 @@ def total_derivative(vel, q, p, s, d, xi):
     return U, dU, F, dF
 
 
-def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3):
+def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3, adaptive_p=0.0):
     """The MeanFlow objective at the points (qs, ps) of the interpolant with velocity xi, times s and interval d.
       form "pt"    the paper's: | U - sg[xi + d D_s U] |_g^2, written as its two terms (the paper's equation 12)
                        l1 = | U - xi |^2            flow matching, as if the interval had no length
@@ -114,6 +114,8 @@ def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3)
                    term of btm.btm_loss for a map that knows the time. In flat space it has the gradient of form
                    "pt"; on SO(3) it asks for the step that lands on the flow line (Log of the flow map / d), which
                    the parallel-transported average is only when the lines are geodesics. Rows with d < d_min use l1.
+    adaptive_p > 0 (not in this paper; the weighting of the original MeanFlow, Geng et al. 2025): every sample is
+    weighted by sg[1 / (resid + 0.01)^p], which turns the square into a robust loss against large targets.
     Everything in the target is detached. Returns the means of l1 and l2 (form "map": l2 is the map term, l1 only the
     rows without length) and detached statistics: fm = | U - xi |^2, resid = the squared distance to the target,
     corr_rms = the size of the correction d D_s U (or dF/ds), and with z1 = (q1, p1) end_err, the distance in the
@@ -131,6 +133,9 @@ def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3)
         has = d > d_min
         l1, l2 = torch.where(has, torch.zeros_like(fm), fm), torch.where(has, tr / d.clamp_min(d_min), torch.zeros_like(tr))
         corr, resid = dF, tr.detach()
+    if adaptive_p > 0:
+        wgt = (resid.detach() + 0.01).pow(-adaptive_p)
+        l1, l2 = wgt * l1, wgt * l2
     st = {"fm": fm.detach().mean().item(), "resid": resid.mean().item(), "corr_rms": corr.pow(2).sum(-1).mean().sqrt().item()}
     if z1 is not None:
         end = (s + d) > 1 - 1e-6

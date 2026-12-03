@@ -114,6 +114,10 @@ def test_stop_gradient_and_the_two_terms():
     g_full = _grads((U - tgt).pow(2).sum(-1).mean(), net)
     assert (g - g_sg).abs().max() < 1e-12 and (g - g_full).abs().max() > 1e-3
     assert abs(st["resid"] - (U - tgt).pow(2).sum(-1).mean().item()) < 1e-12 and abs(st["fm"] - l1.item()) < 1e-12
+    # adaptive weight: per sample sg[1 / (resid + 0.01)^p], no gradient through the weight
+    a1, a2, _ = rmf.rmf_loss(net, qs, ps, xi, s, d, adaptive_p=1.0)
+    wgt = ((U - tgt).pow(2).sum(-1).detach() + 0.01).pow(-1.0)
+    assert (_grads(a1 + a2, net) - _grads((wgt * (U - tgt.detach()).pow(2).sum(-1)).mean(), net)).abs().max() < 1e-12
     # no interval: plain flow matching
     l1, l2, _ = rmf.rmf_loss(net, qs, ps, xi, s, torch.zeros_like(s))
     assert l2.abs() < 1e-15
