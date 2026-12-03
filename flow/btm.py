@@ -28,7 +28,7 @@ import torch
 from . import geom, model
 
 L = model.POS_SCALE
-KINDS = ("afm", "btm", "reg")
+KINDS = ("afm", "btm", "reg", "rmf")       # rmf: the MeanFlow line, flow/rmf.py
 POS_JITTER = 0.002       # m: spread of the start position around the seed in deployment-like starts (a density, not a point)
 
 
@@ -221,7 +221,11 @@ def init_net(kind, width=1, act="gelu", fm_path=None, dev="cpu"):
 def load_net(path, dev):
     ck = torch.load(path, map_location=dev)
     assert ck.get("kind") in KINDS, f"{path} is not a checkpoint of flow.train_btm"
-    net = model.FlowNet(ck.get("width", 1), ck["config"].get("act", "gelu")).to(dev)
+    if ck["config"].get("times") == "pair":
+        from . import rmf
+        net = rmf.PairNet(ck.get("width", 1), ck["config"].get("act", "gelu")).to(dev)
+    else:
+        net = model.FlowNet(ck.get("width", 1), ck["config"].get("act", "gelu")).to(dev)
     net.load_state_dict(ck["model"])
     return net.eval(), ck
 
@@ -229,6 +233,9 @@ def load_net(path, dev):
 def solver(net, ck, table, steps, h=0.0):
     """(pts, cam, q, p) -> q, p for a checkpoint: `steps` applications of the map (btm, reg), or `steps` Euler steps of
     size h of the autonomous flow (afm; h = 0: 1 / steps), and its name."""
+    if ck["kind"] == "rmf":
+        from . import rmf
+        return rmf.solver(net, ck, table, steps)
     t = ck["config"].get("t_const", 1.0)
     if ck["kind"] == "afm":
         h = h or 1.0 / steps

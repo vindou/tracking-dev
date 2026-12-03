@@ -236,7 +236,7 @@ def test_pose_stage_interface():
         table = torch.cat([0.05 * c / c.norm(dim=-1, keepdim=True), c / c.norm(dim=-1, keepdim=True)], -1)
         X, cam, q = torch.randn(7, 64, 3) * 0.06, torch.sign(torch.randn(7, 64)), geom.qrand(7, "cpu")
         with tempfile.TemporaryDirectory() as tmp:
-            for kind in btm.KINDS:
+            for kind in ("afm", "btm", "reg"):           # "rmf": flow/tests_rmf.py
                 path = Path(tmp) / f"{kind}.pt"
                 torch.save({"kind": kind, "model": net.state_dict(), "width": 1, "config": {"t_const": 1.0, "act": "gelu"}}, path)
                 f, name = btm.load_pose(path, table, torch.device("cpu"), 2)

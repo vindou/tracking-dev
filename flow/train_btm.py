@@ -4,11 +4,14 @@ table of flow.train. Same network, optimiser, schedule and number of steps as fl
     python -m flow.train_btm afm --run flow/runs/btm_afm                 # autonomous flow matching (drift b)
     python -m flow.train_btm btm --run flow/runs/btm_map                 # direct map, stop-gradient objective
     python -m flow.train_btm reg --run flow/runs/btm_reg                 # the same map by supervised regression
+    python -m flow.train_btm rmf --run flow/runs/rmf_end                 # Riemannian MeanFlow (flow/rmf.py, flow/RMF.md)
     python -m flow.propose --eval ... --pose-run flow/runs/btm_map/model.pt --solver-steps 1
 
 afm   | b(I_s) - I_s' |^2 at a uniform s, no time input.
 btm   the stop-gradient objective (btm.btm_loss): transport term at I_s, boundary term at the data pose.
 reg   | E(T(z)) - E(z1) |^2; --reg-inputs interp: z = I_s, the inputs the map sees in btm; source: z = the start.
+rmf   the MeanFlow objective (rmf.rmf_loss) for the average velocity over [s, s + d]; --times end: d = 1 - s, the
+      unchanged network; pair: any interval, the network with d as a second input (rmf.PairNet).
 The data pose z1 is the exact true pose unless --target-noise (then the pose with the small noise of flow.train, as
 the end of the interpolant and in the boundary and regression targets)."""
 import argparse
@@ -20,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import btm, model, train
+from . import btm, model, rmf, train
 
 
 def validate(net, a, table, d, idx, dev, frozen):
@@ -59,6 +62,12 @@ def main():
     ap.add_argument("--jvp", default="jvp", choices=["jvp", "fd"], help="btm: directional derivative by forward mode or by central difference")
     ap.add_argument("--adaptive-p", type=float, default=0.0, help="btm, not the base objective: adaptive weight exponent")
     ap.add_argument("--anchor", default="", help="btm, not the base objective: 's_min,weight' of the anchor term")
+    ap.add_argument("--times", default="end", choices=["end", "pair"], help="rmf: intervals up to the data only, or any interval (second time input)")
+    ap.add_argument("--cov", default="exact", choices=["exact", "none"], help="rmf: covariant derivative with the connection term of the body frame, or without (the paper's rule)")
+    ap.add_argument("--rmf-form", default="pt", choices=["pt", "map"], help="rmf: the paper's average-velocity target, or the condition on the step (rmf.rmf_loss)")
+    ap.add_argument("--pcgrad", action="store_true", help="rmf, form pt: gradient projection between the two terms (the paper's RMF-MT)")
+    ap.add_argument("--r-eq-t", type=float, default=0.25, help="rmf, pair: share of intervals without length")
+    ap.add_argument("--p-end", type=float, default=0.25, help="rmf, pair: share of intervals that end at the data")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -83,7 +92,8 @@ def main():
     val_idx = torch.arange(a.val)
     mix = btm.parse_source(a.source)
     frozen = model.load(a.fm_model, dev) if (mix[2] > 0 or Path(a.fm_model).exists()) else None     # position stage of the deployment-like starts
-    net = btm.init_net(a.init, 1, a.act, a.fm_model, dev).train()
+    pair = a.kind == "rmf" and a.times == "pair"
+    net = rmf.make_net(pair, 1, a.act, a.init, a.fm_model, dev).train()
     params = list(net.parameters())
     opt = torch.optim.Adam(params, lr=a.lr)
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -100,7 +110,7 @@ def main():
         b = btm.batch(d, idx, dev, n=a.points, stage1=(kind == 2) if mix[2] > 0 else None, table=table, frozen=frozen)
         q0, p0 = btm.sample_source(kind, b)
         q1, p1 = (b["qn"], b["pn"]) if a.target_noise else (b["q1"], b["p1"])
-        s = torch.rand(a.batch, device=dev)
+        s, dlen = rmf.sample_times(a.batch, dev, a.times, a.r_eq_t, a.p_end) if a.kind == "rmf" else (torch.rand(a.batch, device=dev), None)
         qs, ps, xi = btm.interpolant(q0, p0, q1, p1, s, a.schedule)
         disp = btm.net_disp(net, table, b["P"], b["cam"], a.t_const)
         if a.kind == "afm":
@@ -108,13 +118,19 @@ def main():
         elif a.kind == "btm":
             loss, st = btm.btm_loss(disp, qs, ps, xi, q1, p1, a.eta, a.lam, a.jvp, a.form, a.adaptive_p,
                                     (anchor[0], anchor[1], s) if anchor else None)
+        elif a.kind == "rmf":
+            l1, l2, st = rmf.rmf_loss(rmf.net_vel(net, table, b["P"], b["cam"], pair), qs, ps, xi, s, dlen, a.cov, a.rmf_form, (q1, p1))
+            loss = l1 + l2
         else:
             loss, st = btm.reg_loss(disp, *((qs, ps) if a.reg_inputs == "interp" else (q0, p0)), q1, p1)
         if not torch.isfinite(loss):
             skipped += 1
             continue
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        if a.kind == "rmf" and a.pcgrad:
+            st["grad_cos"] = rmf.pcgrad(params, l1, l2)
+        else:
+            loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(params, 2.0)
         if not torch.isfinite(gn):
             skipped += 1
