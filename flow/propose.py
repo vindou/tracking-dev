@@ -340,7 +340,8 @@ def main():
     ap.add_argument("--prior-offset", type=float, default=-1.0, help="mm: skip the position stage; the only position is the true one moved by this much in a random direction")
     ap.add_argument("--center-shift", type=float, default=0.0, help="mm: move the positions of the position stage by this much in a random direction")
     ap.add_argument("--dedup", type=float, default=0.0, help="mm and degrees: score one of every set of refined hypotheses that agree within this")
-    ap.add_argument("--pose-run", default="", help="a checkpoint of flow.fewstep for the pose stage (with --solver-steps)")
+    ap.add_argument("--pose-run", default="", help="a checkpoint of flow.fewstep or flow.train_btm for the pose stage (with --solver-steps: Euler steps or applications of the map)")
+    ap.add_argument("--pose-h", type=float, default=0.0, help="autonomous flow of flow.train_btm: size of the Euler steps (0: 1 / --solver-steps)")
     ap.add_argument("--seed-offset", type=int, default=0, help="other random numbers (seed points, point sets, start rotations) for every scene")
     ap.add_argument("--points", type=int, default=0, help="points per set (0: as the network was trained, 512 for the frozen model)")
     ap.add_argument("--refine-steps", type=int, default=REFINE_STEPS)
@@ -354,8 +355,11 @@ def main():
         model.set_activation(net, a.act)
     pose_solve = None
     if a.pose_run:
-        from . import fewstep
-        pose_solve, name = fewstep.load_pose(ROOT / a.pose_run, net, table, dev, a.solver_steps)
+        from . import btm, fewstep
+        if torch.load(ROOT / a.pose_run, map_location="cpu").get("kind") in btm.KINDS:      # flow/train_btm.py: map or autonomous flow
+            pose_solve, name = btm.load_pose(ROOT / a.pose_run, table, dev, a.solver_steps, a.pose_h)
+        else:
+            pose_solve, name = fewstep.load_pose(ROOT / a.pose_run, net, table, dev, a.solver_steps)
         print("pose stage:", name, flush=True)
     points = a.points or (net.n_points if net.n_points != model.N_POINTS else None)
     rig = scene.Rig()
