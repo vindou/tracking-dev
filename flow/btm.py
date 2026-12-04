@@ -235,7 +235,7 @@ def solver(net, ck, table, steps, h=0.0):
     size h of the autonomous flow (afm; h = 0: 1 / steps), and its name."""
     if ck["kind"] == "rmf":
         from . import rmf
-        return rmf.solver(net, ck, table, steps)
+        return rmf.solver(net, ck, table, steps, h)        # h: where two steps are split (0: in the middle)
     t = ck["config"].get("t_const", 1.0)
     if ck["kind"] == "afm":
         h = h or 1.0 / steps

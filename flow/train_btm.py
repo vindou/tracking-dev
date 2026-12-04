@@ -68,6 +68,7 @@ def main():
     ap.add_argument("--pcgrad", action="store_true", help="rmf, form pt: gradient projection between the two terms (the paper's RMF-MT)")
     ap.add_argument("--r-eq-t", type=float, default=0.25, help="rmf, pair: share of intervals without length")
     ap.add_argument("--p-end", type=float, default=0.25, help="rmf, pair: share of intervals that end at the data")
+    ap.add_argument("--end-anchor", type=float, default=0.0, help="rmf, not MeanFlow: weight of the supervised term on intervals that end at the data")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -119,7 +120,7 @@ def main():
             loss, st = btm.btm_loss(disp, qs, ps, xi, q1, p1, a.eta, a.lam, a.jvp, a.form, a.adaptive_p,
                                     (anchor[0], anchor[1], s) if anchor else None)
         elif a.kind == "rmf":
-            l1, l2, st = rmf.rmf_loss(rmf.net_vel(net, table, b["P"], b["cam"], pair), qs, ps, xi, s, dlen, a.cov, a.rmf_form, (q1, p1), adaptive_p=a.adaptive_p)
+            l1, l2, st = rmf.rmf_loss(rmf.net_vel(net, table, b["P"], b["cam"], pair), qs, ps, xi, s, dlen, a.cov, a.rmf_form, (q1, p1), adaptive_p=a.adaptive_p, end_anchor=a.end_anchor)
             loss = l1 + l2
         else:
             loss, st = btm.reg_loss(disp, *((qs, ps) if a.reg_inputs == "interp" else (q0, p0)), q1, p1)

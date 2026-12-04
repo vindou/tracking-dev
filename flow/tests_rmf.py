@@ -118,6 +118,14 @@ def test_stop_gradient_and_the_two_terms():
     a1, a2, _ = rmf.rmf_loss(net, qs, ps, xi, s, d, adaptive_p=1.0)
     wgt = ((U - tgt).pow(2).sum(-1).detach() + 0.01).pow(-1.0)
     assert (_grads(a1 + a2, net) - _grads((wgt * (U - tgt.detach()).pow(2).sum(-1)).mean(), net)).abs().max() < 1e-12
+    # supervised term on the rows that end at the data
+    _, _, _, _, q1, p1 = _points()
+    dd = torch.where(torch.arange(len(s)) % 2 == 0, 1 - s, 0.5 * (1 - s))
+    b1, b2, st = rmf.rmf_loss(net, qs, ps, xi, s, dd, z1=(q1, p1), end_anchor=2.0)
+    c1, c2, _ = rmf.rmf_loss(net, qs, ps, xi, s, dd, z1=(q1, p1))
+    Fe = btm.embed(*rmf.jump(net, qs, ps, s, dd))
+    an = ((Fe - btm.embed(q1, p1)).pow(2).sum(-1) * (torch.arange(len(s)) % 2 == 0)).mean()
+    assert abs((b1 - c1 - 2.0 * an).item()) < 1e-12 and abs(b2.item() - c2.item()) < 1e-12 and st["anchor"] > 0
     # no interval: plain flow matching
     l1, l2, _ = rmf.rmf_loss(net, qs, ps, xi, s, torch.zeros_like(s))
     assert l2.abs() < 1e-15
@@ -215,6 +223,10 @@ def test_pose_stage_interface():
                     f, name = btm.load_pose(path, table, torch.device("cpu"), n)
                     qe, pe = f(X, cam, q)
                     assert qe.shape == (7, 4) and pe.shape == (7, 3) and (qe.norm(dim=-1) - 1).abs().max() < 1e-5, name
+                    if n == 2:                                    # the split of two steps: 0.5 is the default
+                        qh, ph = btm.load_pose(path, table, torch.device("cpu"), 2, 0.5)[0](X, cam, q)
+                        qo, po = btm.load_pose(path, table, torch.device("cpu"), 2, 0.3)[0](X, cam, q)
+                        assert (qe - qh).abs().max() < 1e-6 and (pe - ph).abs().max() < 1e-6 and (pe - po).abs().max() > 1e-6
                     if times == "end" and n == 1:
                         ref = btm.iterate(btm.net_disp(net.eval(), table, X, cam, 1.0), q, torch.zeros(7, 3), 1)
                         assert (qe - ref[0]).abs().max() < 1e-6 and (pe - ref[1]).abs().max() < 1e-6

@@ -102,7 +102,7 @@ def total_derivative(vel, q, p, s, d, xi):
     return U, dU, F, dF
 
 
-def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3, adaptive_p=0.0):
+def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3, adaptive_p=0.0, end_anchor=0.0):
     """The MeanFlow objective at the points (qs, ps) of the interpolant with velocity xi, times s and interval d.
       form "pt"    the paper's: | U - sg[xi + d D_s U] |_g^2, written as its two terms (the paper's equation 12)
                        l1 = | U - xi |^2            flow matching, as if the interval had no length
@@ -116,6 +116,9 @@ def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3,
                    the parallel-transported average is only when the lines are geodesics. Rows with d < d_min use l1.
     adaptive_p > 0 (not in this paper; the weighting of the original MeanFlow, Geng et al. 2025): every sample is
     weighted by sg[1 / (resid + 0.01)^p], which turns the square into a robust loss against large targets.
+    end_anchor > 0 (not MeanFlow; a supervised term): on the rows whose interval ends at the data, end_anchor times
+    | E(Exp_z(d U)) - E(z1) |^2 is added to l1: the step must land on the data pose of that row. With a target that
+    is one pose this is the value the average velocity has at the optimum, given directly instead of bootstrapped.
     Everything in the target is detached. Returns the means of l1 and l2 (form "map": l2 is the map term, l1 only the
     rows without length) and detached statistics: fm = | U - xi |^2, resid = the squared distance to the target,
     corr_rms = the size of the correction d D_s U (or dF/ds), and with z1 = (q1, p1) end_err, the distance in the
@@ -136,9 +139,15 @@ def rmf_loss(vel, qs, ps, xi, s, d, cov="exact", form="pt", z1=None, d_min=1e-3,
     if adaptive_p > 0:
         wgt = (resid.detach() + 0.01).pow(-adaptive_p)
         l1, l2 = wgt * l1, wgt * l2
+    end = (s + d) > 1 - 1e-6
+    anchor = None
+    if end_anchor > 0 and z1 is not None:
+        anchor = torch.where(end, (F - btm.embed(*z1)).pow(2).sum(-1), torch.zeros_like(fm))
+        l1 = l1 + end_anchor * anchor
     st = {"fm": fm.detach().mean().item(), "resid": resid.mean().item(), "corr_rms": corr.pow(2).sum(-1).mean().sqrt().item()}
+    if anchor is not None:
+        st["anchor"] = anchor.detach().sum().item() / max(int(end.sum()), 1)
     if z1 is not None:
-        end = (s + d) > 1 - 1e-6
         if end.any():
             st["end_err"] = btm.dist2(F.detach(), btm.embed(*z1))[end].mean().sqrt().item()
     return l1.mean(), l2.mean(), st
@@ -171,17 +180,19 @@ def sample_times(B, dev, times="end", r_eq_t=0.25, p_end=0.25, g=None):
 
 # ---------------- inference ----------------
 @torch.no_grad()
-def steps(vel, q, p, n):
-    """n equal steps from s = 0 to s = 1: z <- Exp_z(U(z, k / n, 1 / n) / n). In the mode "end" the network ignores d
-    and U is the average up to the data, so a step covers the first 1 / n of what the network sees as remaining."""
-    for k in range(n):
-        s = torch.full((q.shape[0],), k / n, device=q.device, dtype=q.dtype)
-        q, p = jump(vel, q, p, s, torch.full_like(s, 1.0 / n))
+def steps(vel, q, p, n, split=0.0):
+    """n steps from s = 0 to s = 1: z <- Exp_z(d U(z, s, d)) over equal intervals, or for n = 2 and split > 0 over
+    [0, split] and [split, 1]. In the mode "end" the network ignores d and U is the average up to the data, so a step
+    covers the first part of what the network sees as remaining."""
+    times = [0.0, split, 1.0] if (n == 2 and split > 0) else [k / n for k in range(n + 1)]
+    for a, b in zip(times[:-1], times[1:]):
+        s = torch.full((q.shape[0],), a, device=q.device, dtype=q.dtype)
+        q, p = jump(vel, q, p, s, torch.full_like(s, b - a))
     return q, p
 
 
-def solver(net, ck, table, n):
+def solver(net, ck, table, n, split=0.0):
     """(pts, cam, q, p) -> q, p of a checkpoint of kind "rmf", and its name. With n = 1 and the mode "end" this is one
     evaluation at the network time 1 and Exp of the output: the graph of a one-step pose stage."""
     pair = ck["config"].get("times") == "pair"
-    return (lambda X, c, q, p: steps(net_vel(net, table, X, c, pair), q, p, n)), f"mean flow ({ck['config'].get('times')}) x {n}"
+    return (lambda X, c, q, p: steps(net_vel(net, table, X, c, pair), q, p, n, split)), f"mean flow ({ck['config'].get('times')}) x {n}" + (f", split {split:g}" if split else "")
