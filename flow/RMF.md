@@ -103,9 +103,9 @@ truth used only for scoring. Hypotheses:
 - H2 (perception): from the deployed weights, MeanFlow reaches the one-step quality of regression or better in fewer
   steps of training, because it starts at the correct d = 0 value.
 - H3 (pipeline): one evaluation per hypothesis keeps the tracker result within the seed noise of the deployed two
-  (about 25 correct poses of 1,600). The deployed model at one step and the distilled one already do on eval2
-  (1390, 1393 against 1394 to 1407), so the pipeline has little room to show a gain; the controlled hit rate
-  (0.56 against 0.78 after refinement from local starts) is the more sensitive measure.
+  (about 25 correct poses of 1,600). Measured on eval2, seed 0, this does not hold for any one-step model so far: the
+  deployed model at one step gives 1364 and the distilled one 1375 against 1407 (`flow/README.md` has 1390 for one
+  pose step; that number was not reproduced and the difference is not explained).
 
 | run | command (after `python -m flow.train_btm rmf --run flow/runs/NAME`) | purpose |
 |---|---|---|
@@ -137,3 +137,37 @@ None yet.
 - Running: synthetic problem.
 - Not yet: every perception training and evaluation of section 5; Jetson timing (the one-step graph is that of the
   existing one-step pose stage, whose engines are already timed in `flow/README.md`).
+
+## 8. Ablations towards beating the deployed pose stage (started 2026-12-03)
+
+Target: through the tracker, more correct poses than the deployed two-step stage (1407 / 35 / 158 on eval2, seed 0)
+at the same or a lower number of network evaluations, without more wrong poses. Three routes:
+
+1. One evaluation per hypothesis, 32 hypotheses (half the cost).
+2. One evaluation per hypothesis, 64 hypotheses (`flow.propose --orient 64`): the network cost of the deployed
+   stage, but twice the refinement and verifier work, which has to be timed.
+3. Two evaluations per hypothesis, 32 hypotheses (the deployed cost).
+
+What the first runs say: the bootstrapped target is noisy (the loss weight of the original MeanFlow helps most), the
+standard learning rate loses the starting weights, the curves still rise at 30,000 steps, and the tracker result
+follows the share of scenes with a good hypothesis from inference-like starts, which the training source (starts
+around the true pose) does not cover.
+
+Base of the ablations: `rmf --times pair --init fm --adaptive-p 1 --lr 1e-4`, one change at a time:
+
+| run | change | question |
+|---|---|---|
+| `m_base` | none | weight and small learning rate together |
+| `m_mix`, `m_dep` | `--source mix:0.4,0.3,0.3`, `mix:0.1,0.2,0.7` | train on the starts the inference uses |
+| `m_anchor` | `--end-anchor 1` | supervised end-point term on intervals to the data (not MeanFlow) |
+| `m_noise` | `--target-noise` | the target of the deployed model |
+| `m_long` | `--steps 90000` | is it only training length |
+| `m_pend`, `m_req10` | `--p-end 0.5`, `--r-eq-t 0.1` | sampling of the intervals |
+| `m_ad05` | `--adaptive-p 0.5` | strength of the weight |
+| `m_quad` | `--schedule quad` | the interpolant that was best for the autonomous flow |
+| `m_lr3` | `--lr 3e-4` | learning rate |
+| `m_end` | `--times end` | the unchanged network with the same recipe |
+
+Each is evaluated at 1, 2 (split 0.3, 0.5, 0.7) and 4 steps in the controlled evaluation; the changes that help are
+combined, and the best models go through the tracker on eval2 (three seeds) and the fresh eval3, paired against the
+deployed stage.
