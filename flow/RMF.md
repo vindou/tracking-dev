@@ -5,8 +5,9 @@ can the pose stage of `flow/propose.py` run with one network evaluation per hypo
 method of Zhong et al., *Riemannian MeanFlow for One-Step Generation on Manifolds* (arXiv 2603.10718v3, ICML 2026),
 read in full including the appendices. Nothing here changes the deployed configuration.
 
-Status (2026-12-03): implemented and unit-tested; synthetic problem running; perception trainings queued behind the
-BTM runs on the one shared GPU. Section 7 lists what has run and what has not. Results go into section 6.
+Status (2026-12-04): implemented, unit-tested, trained and evaluated through the tracker. Result (section 6): no
+one-step MeanFlow model matches the deployed two-step stage (best: 14 correct poses of 1,600 behind per seed); at two
+steps MeanFlow ties it. Section 7 lists what has run and what has not.
 
 ## 1. What the paper does
 
@@ -128,15 +129,135 @@ about 2.5 hours at the current load.
 
 ## 6. Results
 
-None yet.
+Numbers of 2026-12-03/04. Trainings: 30,000 steps unless stated, on linbox01/02/03 (one RTX 4090 each). The result
+files are not in the repository (`flow/runs/` is ignored); they are on the machines under `flow/runs/btm_eval/`
+(`controlled*.json`, `pipeline_eval2*.json`) and the training logs under `flow/runs/NAME.log`.
+
+### 6.1 Synthetic problem (5 atoms, 10,000 steps, 20,000 samples)
+
+Reference: the time-dependent flow integrated with 200 steps; share error 0.0023, distance to the nearest atom 0.023.
+
+| run | share error (1 step) | distance to nearest atom at 1 / 2 / 4 steps |
+|---|---|---|
+| flow matching, Euler | 0.263 | 0.74 / 0.54 / 0.20 (8 steps: 0.07) |
+| `end` | 0.003 | 0.309 / 0.164 / 0.140 |
+| `end_none` (paper's rule, no connection term) | | 0.645 / 0.304 / 0.188 |
+| `end_map` | | 0.314 / 0.167 / 0.141 |
+| `pair` | 0.0019 | 0.318 / 0.168 / 0.072 |
+| `pair_pc` (gradient projection; cosine of the two gradients -0.63) | | 0.352 / 0.184 / 0.074 |
+| `pair_map` | | 0.319 / 0.169 / 0.070 |
+
+- H1 holds in part: one step gets the shares (as the BTM map did) and 96 % of the samples end at the atom the
+  reference flow takes them to, but they end 0.31 from it, the same figure as the BTM map (0.312).
+- The connection term matters in the body frame: without it the one-step distance doubles.
+- The two forms (average velocity, step) do not differ measurably; gradient projection does not help.
+
+### 6.2 Perception, controlled evaluation
+
+512 held-out scenes, 32 hypotheses. Share of hypotheses within 10 deg / 10 mm after three refinement steps, from
+starts around the true pose ("local") and from the starts of the inference ("deploy"); "any": share of scenes with at
+least one such hypothesis from the inference starts. Truth is used for scoring only.
+
+| model | steps | local | deploy | any |
+|---|---|---|---|---|
+| deployed flow matching | 1 | 0.557 | 0.107 | 0.910 |
+| deployed flow matching | 2 | 0.756 | 0.165 | 0.963 |
+| deployed flow matching | 4 | 0.820 | 0.195 | 0.973 |
+| distilled one-step model | 1 | 0.602 | 0.117 | 0.898 |
+| regression from the deployed weights (`btm_reg_fm`) | 1 | 0.657 | 0.136 | 0.939 |
+| `rmf_end` | 1 / 2 | 0.502 / 0.676 | 0.098 / 0.153 | 0.861 / |
+| `rmf_pair` | 1 / 2 / 4 | 0.534 / 0.732 / 0.787 | 0.107 / 0.170 / 0.191 | 0.902 / 0.957 / |
+| `rmf_end_zero` | 1 | 0.371 | 0.065 | |
+| `rmf_end_map` | 1 | 0.500 | | |
+| `rmf_end_none` | 1 | 0.394 | | |
+| `rmf_pair_pc` | 1 / 2 | 0.538 / 0.740 | | |
+| `rmf_pair_ad` (`--adaptive-p 1`) | 1 / 2 / 4 | 0.601 / 0.738 / 0.798 | 0.109 / 0.150 / 0.176 | 0.947 / 0.977 / |
+| `rmf_end_ad` | 1 / 2 | 0.507 / 0.659 | 0.094 / | 0.920 / |
+| `rmf_pair_lr`, `rmf_end_lr` (`--lr 1e-4`) | 1 / 2 | 0.559 / 0.766, 0.550 / 0.743 | 0.110 / 0.173 | |
+
+- H2 does not hold: no MeanFlow run reaches regression from the same weights at one step (0.657).
+- The start from the deployed model matters (0.502 against 0.371), and so does the connection term (0.394 without).
+- Two time inputs beat one; the loss weight of the original MeanFlow is the largest single gain at one step.
+- At the standard learning rate the starting weights are lost early (0.27 to 0.37 at step 5,000) and recovered slowly.
+  The correction term does not shrink during training (its root mean square grows): the derivative along the path
+  through the piecewise features is noisy. The same was seen for the BTM map.
+
+### 6.3 Ablations of section 8 (controlled)
+
+Base: `--times pair --init fm --adaptive-p 1 --lr 1e-4`. Local / deploy at 1, 2 and 4 steps.
+
+| run | 1 step | 2 steps | 4 steps |
+|---|---|---|---|
+| `m_base` | 0.573 / 0.103 | 0.717 / 0.142 | 0.781 / 0.169 |
+| `m_pend`, `m_req10` | 0.570, 0.569 | as base | as base |
+| `m_ad05` | 0.598 / 0.116 | 0.759 / 0.165 | 0.811 / 0.191 |
+| `m_anchor` | 0.588 | 0.723 | 0.783 |
+| `m_noise` | 0.568 / 0.098 | 0.701 | 0.769 |
+| `m_quad` | 0.528 / 0.092 | 0.678 / 0.130 | 0.773 / 0.165 |
+| `m_lr3` | 0.584 / 0.105 | 0.729 / 0.145 | 0.788 / 0.170 |
+| `m_end` | 0.484 / 0.084 | 0.605 / 0.113 | |
+| `m_long` (90,000 steps) | 0.593 / 0.108 | 0.735 / 0.148 | 0.794 / 0.174 |
+| `m_mix` | 0.549 / 0.136 | 0.754 / 0.225 | 0.828 / 0.259 |
+| `m_dep` | 0.491 / 0.154 | 0.693 / 0.251 | 0.779 / 0.287 |
+| `m_mix_hi` (standard learning rate) | 0.558 / 0.192 | 0.766 / 0.304 | 0.828 / 0.344 |
+| `m_dep_hi` (standard learning rate) | 0.474 / 0.262 | 0.695 / 0.387 | 0.777 / 0.443 |
+| `m_mix_ad` (`m_mix` with `--adaptive-p 0.5`) | 0.463 / 0.108 | 0.765 / 0.292 | 0.844 / 0.341 |
+| `m_dep_ad` (`m_dep` with `--adaptive-p 0.5`) | 0.417 / 0.119 | 0.692 / 0.352 | 0.776 / 0.411 |
+
+- The split of two steps: 0.5 is best or equal (base: 0.690 at 0.3, 0.711 at 0.7, 0.717 at 0.5).
+- Sampling of the intervals, the supervised end-point term, the noisy target, the quadratic interpolant, the learning
+  rate between 1e-4 and 3e-4 and three times the training length change the one-step share by 0.02 or less, or lower
+  it. `m_long` is flat from step 50,000.
+- Training on the starts of the inference raises the share of good hypotheses from those starts two- to threefold at
+  every step count, at some cost from local starts when 70 % of the starts are of that kind.
+- The weaker weight helps alone and hurts at one step together with the source mix.
+
+### 6.4 Through the tracker (eval2, 1,600 scenes, fixed verifier threshold, three refinement steps)
+
+Correct / wrong per seed; in brackets the paired sign test of the correct poses against the deployed stage on the
+same seed. The deployed stage reproduces the earlier baseline exactly on seed 0.
+
+| pose stage | steps | seed 0 | seed 1 | seed 2 | sum |
+|---|---|---|---|---|---|
+| deployed | 2 | 1407 / 35 | 1396 / 40 | 1400 / 43 | 4203 / 118 |
+| `m_mix` | 2 | 1403 / 41 (0.57) | 1395 / 43 (1.0) | 1402 / 42 (0.87) | 4200 / 126 |
+| `m_mix_hi` | 2 | 1406 / 39 (1.0) | 1389 / 45 (0.31) | 1405 / 41 (0.52) | 4200 / 125 |
+| `m_dep` | 2 | 1408 / 36 (1.0) | 1385 / 49 (0.08) | 1406 / 39 (0.44) | 4199 / 124 |
+| `rmf_pair_ad` | 1 | 1394 / 39 (0.04) | 1386 / 45 (0.15) | 1381 / 40 (0.01) | 4161 / 124 |
+| `m_mix_hi` | 1 | 1386 / 41 (0.005) | 1374 / 47 (0.002) | 1376 / 43 (0.003) | 4136 / 131 |
+| `m_dep` | 1 | 1382 / 38 (0.001) | 1376 / 36 (0.008) | 1367 / 38 (<0.001) | 4125 / 112 |
+
+Seed 0 only: deployed model at one step 1364 / 30; distilled 1375 / 30; regression 1366 / 35; regression from the
+deployed weights 1384 / 30 (one step), 1397 / 41 (two); `rmf_pair` 1350 / 38 (one), 1398 / 40 (two); `m_mix` one step
+1382 / 32; `m_dep_hi` 1382 / 38 (one), 1407 / 46 (two; wrong poses +15 / -4, p = 0.02). With 64 hypotheses and one
+step: `rmf_pair_ad` 1401 / 46 (wrong poses p = 0.035), regression from the deployed weights 1401 / 42, deployed
+model 1385 / 39.
+
+- **H3 does not hold.** The best one-step model (`rmf_pair_ad`) is 14 correct poses per seed behind the deployed
+  two-step stage, significantly on two of three seeds. It is the best one-step model measured on this branch
+  (deployed model at one step: 43 behind on seed 0).
+- **At two steps MeanFlow ties the deployed stage** on correct poses (3 to 4 fewer of 4,800) with 6 to 8 more wrong
+  ones in three seeds. That is the deployed cost, so nothing is gained.
+- **The controlled share from inference starts does not predict the tracker result.** `m_mix_hi` at one step has
+  more good hypotheses from those starts (0.192) than the deployed stage at two (0.165) and is 22 correct poses per
+  seed behind; `m_dep_hi` has more than twice as many at two steps and the same correct poses with 11 more wrong.
+- Pattern across all models: at the fixed verifier threshold, more accepted hypotheses give the same number of
+  correct poses and more wrong ones. The pose stage does not look like the limit of the pipeline at two steps.
+- 64 hypotheses at one step reach the correct poses of the deployed stage with more wrong ones and twice the
+  refinement and verifier work (not timed).
 
 ## 7. Executed and not
 
 - Executed: implementation (`flow/rmf.py`, kind `rmf` in `flow/train_btm.py`, solver through `--pose-run`), nine unit
-  tests (`flow/tests_rmf.py`), all passing together with the 24 earlier ones.
-- Running: synthetic problem.
-- Not yet: every perception training and evaluation of section 5; Jetson timing (the one-step graph is that of the
-  existing one-step pose stage, whose engines are already timed in `flow/README.md`).
+  tests (`flow/tests_rmf.py`); the synthetic problem; every training of section 5 and of section 8 plus four
+  follow-ups (`m_mix_hi`, `m_dep_hi`, `m_mix_ad`, `m_dep_ad`); controlled evaluation of all; the tracker on eval2 for
+  the models of 6.4, three seeds for the five leading configurations.
+- Running (2026-12-04): the fresh suite eval3, seed 0, for `m_mix_hi` and `m_mix` at two steps and `rmf_pair_ad` at
+  one.
+- Not done: Jetson timing (at one step the graph is that of the existing one-step pose stage plus a folded bias);
+  timing of the 64-hypothesis variant; a second training seed of any model; the `--times end` network with the
+  source mix; `--rmf-form map` on the two-time network in perception.
+- Not explained: `flow/README.md` gives 1390 for one pose step of the deployed model; measured here 1364.
 
 ## 8. Ablations towards beating the deployed pose stage (started 2026-12-03)
 
