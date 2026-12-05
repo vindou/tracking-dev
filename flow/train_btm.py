@@ -68,6 +68,8 @@ def main():
     ap.add_argument("--pcgrad", action="store_true", help="rmf, form pt: gradient projection between the two terms (the paper's RMF-MT)")
     ap.add_argument("--r-eq-t", type=float, default=0.25, help="rmf, pair: share of intervals without length")
     ap.add_argument("--p-end", type=float, default=0.25, help="rmf, pair: share of intervals that end at the data")
+    ap.add_argument("--fm-only", action="store_true", help="rmf, control, not MeanFlow: every interval without length, i.e. plain flow matching "
+                    "on the same code path (with --times end: the deployed network and Euler steps at inference)")
     ap.add_argument("--end-anchor", type=float, default=0.0, help="rmf, not MeanFlow: weight of the supervised term on intervals that end at the data")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--batch", type=int, default=256)
@@ -112,6 +114,8 @@ def main():
         q0, p0 = btm.sample_source(kind, b)
         q1, p1 = (b["qn"], b["pn"]) if a.target_noise else (b["q1"], b["p1"])
         s, dlen = rmf.sample_times(a.batch, dev, a.times, a.r_eq_t, a.p_end) if a.kind == "rmf" else (torch.rand(a.batch, device=dev), None)
+        if a.kind == "rmf" and a.fm_only:
+            dlen = torch.zeros_like(dlen)
         qs, ps, xi = btm.interpolant(q0, p0, q1, p1, s, a.schedule)
         disp = btm.net_disp(net, table, b["P"], b["cam"], a.t_const)
         if a.kind == "afm":
