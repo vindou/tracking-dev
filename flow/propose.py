@@ -150,7 +150,7 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
     pose); center_shift (a vector added to the positions of the position stage: positions kept from an earlier
     proposal after the object moved); dedup (mm and degrees: after the refinement, hypotheses within this of an
     earlier one are not scored); race (race_solve); pose_solve (a function (pts, cam, q) -> q, p that replaces the
-    solve of the pose stage: flow/fewstep.py); n_points (the first n of the 512 random points of each set, for both
+    solve of the pose stage; used by the experiments on the branch experiment/riemannian-beckmann-transport); n_points (the first n of the 512 random points of each set, for both
     stages, the refinement and the verifier); refine_steps (point-to-plane steps before the verifier);
     verifier_points (the verifier alone sees the first n points).
     With an engine the networks are not run here: engine.stage1(pts, cam, q) -> q, p, seg and
@@ -271,7 +271,7 @@ def write_hints(ev, rig, proposer, n_hints, dump=None):
     rows, blobs = [], []
     for i, cat, T, depth, _ in load_eval(ev):
         h = proposer(i, depth)
-        if dump is not None:        # every hypothesis of the scene, for flow.simulate
+        if dump is not None:        # every hypothesis of the scene
             dump.append({k: h[k] for k in ("q", "p", "T", "score", "traj_q", "traj_p", "centers") if h.get(k) is not None})
         sel = hint_order(h, n_hints)
         c = T[:3, :3] @ rig.centroid + T[:3, 3]
@@ -340,23 +340,17 @@ def main():
     ap.add_argument("--prior-offset", type=float, default=-1.0, help="mm: skip the position stage; the only position is the true one moved by this much in a random direction")
     ap.add_argument("--center-shift", type=float, default=0.0, help="mm: move the positions of the position stage by this much in a random direction")
     ap.add_argument("--dedup", type=float, default=0.0, help="mm and degrees: score one of every set of refined hypotheses that agree within this")
-    ap.add_argument("--pose-run", default="", help="a checkpoint of flow.fewstep for the pose stage (with --solver-steps)")
     ap.add_argument("--seed-offset", type=int, default=0, help="other random numbers (seed points, point sets, start rotations) for every scene")
     ap.add_argument("--points", type=int, default=0, help="points per set (0: as the network was trained, 512 for the frozen model)")
     ap.add_argument("--refine-steps", type=int, default=REFINE_STEPS)
     ap.add_argument("--verifier-points", type=int, default=0, help="points the verifier sees (0: all of the set)")
-    ap.add_argument("--dump", action="store_true", help="also write <eval>/hyp.pkl: all hypotheses and their flow states (flow.simulate)")
+    ap.add_argument("--dump", action="store_true", help="also write <eval>/hyp.pkl: all hypotheses and their flow states")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     a = ap.parse_args()
     dev = torch.device(a.device)
     net, ver, table = load(dev, a.model, "" if a.no_verifier else a.verifier, a.table)
     if a.act:
         model.set_activation(net, a.act)
-    pose_solve = None
-    if a.pose_run:
-        from . import fewstep
-        pose_solve, name = fewstep.load_pose(ROOT / a.pose_run, net, table, dev, a.solver_steps)
-        print("pose stage:", name, flush=True)
     points = a.points or (net.n_points if net.n_points != model.N_POINTS else None)
     rig = scene.Rig()
     dump = [] if a.dump else None
@@ -379,7 +373,7 @@ def main():
                     solver_steps=a.solver_steps, seed=i + 100003 * a.seed_offset, verifier=ver, min_score=a.min_score,
                     solver=a.solver, stage1_steps=a.stage1_steps or None, trajectory=a.dump,
                     race=[tuple(int(v) for v in s.split(":")) for s in a.race.split(",")] if a.race else None,
-                    race_score=a.race_score, step_power=a.step_power, dedup=a.dedup or None, pose_solve=pose_solve,
+                    race_score=a.race_score, step_power=a.step_power, dedup=a.dedup or None,
                     n_points=points, refine_steps=a.refine_steps, verifier_points=a.verifier_points or None, **extra(i))
         for k in stats:
             stats[k].append(h.get(k, 0))
