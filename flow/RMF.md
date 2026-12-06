@@ -5,9 +5,11 @@ can the pose stage of `flow/propose.py` run with one network evaluation per hypo
 method of Zhong et al., *Riemannian MeanFlow for One-Step Generation on Manifolds* (arXiv 2603.10718v3, ICML 2026),
 read in full including the appendices. Nothing here changes the deployed configuration.
 
-Status (2026-12-04): implemented, unit-tested, trained and evaluated through the tracker. Result (section 6): no
-one-step MeanFlow model matches the deployed two-step stage (best: 14 correct poses of 1,600 behind per seed); at two
-steps MeanFlow ties it. Section 7 lists what has run and what has not.
+Status (2026-12-06): implemented, unit-tested, trained and evaluated through the tracker. Result (section 6): no
+one-step MeanFlow model matches the deployed two-step stage (best: 14 correct poses of 1,600 behind per seed on eval2,
+7 on the fresh eval3); at two steps MeanFlow ties it on eval2 and is about 10 ahead on eval3 with 7 more wrong poses.
+The controls of 6.6 attribute what gain there is to the training source, not to the MeanFlow objective. Nothing here
+was deployed. Section 7 lists what has run and what has not.
 
 ## 1. What the paper does
 
@@ -246,18 +248,67 @@ model 1385 / 39.
 - 64 hypotheses at one step reach the correct poses of the deployed stage with more wrong ones and twice the
   refinement and verifier work (not timed).
 
+### 6.5 Fresh suite (eval3, 1,600 scenes used for no choice), three seeds
+
+Correct / wrong; in brackets the paired sign test of the correct poses. The deployed stage was run again on seed 0
+and reproduces the earlier eval3 baseline scene by scene (1356 / 55 / 189).
+
+| pose stage | steps | seed 0 | seed 1 | seed 2 | sum |
+|---|---|---|---|---|---|
+| deployed | 2 | 1356 / 55 | 1371 / 47 | 1374 / 49 | 4101 / 151 |
+| `m_mix_hi` | 2 | 1378 / 58 (0.005) | 1379 / 55 (0.31) | 1373 / 59 (1.0) | 4130 / 172 |
+| `rmf_pair_ad` | 1 | 1356 / 45 (1.0) | 1354 / 53 (0.04) | 1371 / 43 (0.80) | 4081 / 141 |
+
+Seed 0 only: `m_mix` at two steps 1367 / 60 (0.11).
+
+- `m_mix_hi` at two steps: about 10 more correct poses per seed and 7 more wrong ones. Significant on seed 0 only,
+  where the deployed stage drew low. On eval2 the same model tied (6.4). Not a result to deploy on.
+- `rmf_pair_ad` at one step: 7 correct poses per seed behind with 3 fewer wrong ones; closer than on eval2.
+
+### 6.6 Controls and second training seeds (2026-12-05, controlled evaluation)
+
+`--fm-only` sets every interval to zero length: plain flow matching through the same training code, from the same
+deployed weights, with the same schedule. Local / deploy shares as in 6.2.
+
+| run | what | 1 step | 2 steps | 4 steps |
+|---|---|---|---|---|
+| deployed | | 0.557 / 0.107 | 0.756 / 0.165 | 0.820 / 0.195 |
+| `m_mix_hi` | MeanFlow, source mix | 0.558 / 0.192 | 0.766 / 0.304 | 0.828 / 0.344 |
+| `c_fm_mix` | flow matching, source mix | 0.311 / 0.140 | 0.748 / 0.483 | 0.858 / 0.582 |
+| `c_fm_ft` | flow matching, no mix | 0.615 / 0.129 | 0.807 / 0.198 | 0.865 / 0.233 |
+| `c_reg_mix` | regression, source mix | 0.540 / 0.264 | 0.830 / 0.580 | |
+| `m_mix_hi_s1` | `m_mix_hi`, `--seed 1` | 0.563 / 0.193 | 0.764 / 0.300 | 0.832 / 0.347 |
+| `rmf_pair_ad_s1` | `rmf_pair_ad`, `--seed 1` | 0.599 / 0.110 | 0.736 / 0.150 | |
+| `m_lite10` | `rmf_pair_ad` recipe, `mix:0.15,0.75,0.1` | 0.598 / 0.145 | 0.762 / 0.215 | |
+| `m_lite15` | `mix:0.2,0.65,0.15` | 0.594 / 0.159 | 0.766 / 0.245 | |
+| `m_pair_map` | step condition, two times | 0.601 / 0.110 | 0.739 / 0.150 | 0.797 / 0.176 |
+| `m_end_mix` | one time input, source mix | 0.435 / 0.137 | 0.656 / 0.256 | |
+
+- **The source mix, not MeanFlow, carries the gain from inference starts.** Plain flow matching with the mix has more
+  good hypotheses from those starts at two steps than `m_mix_hi` (0.483 against 0.304), regression with the mix more
+  still. Further plain fine-tuning without the mix already improves on the deployed model in this evaluation.
+- The training seed moves the controlled numbers by 0.005 or less.
+- A light source mix keeps the one-step accuracy of `rmf_pair_ad` and raises the share from inference starts.
+- The step-condition form equals the paper's form in perception as in the synthetic problem; the network with one
+  time input stays behind with the mix too.
+- **None of this is confirmed through the tracker**, and 6.4 shows that this evaluation does not predict it. The
+  tracker runs (both suites, seed 0: `c_fm_mix`, `c_fm_ft`, `c_reg_mix` at two steps, `c_reg_mix` and `m_lite15` at
+  one, both second seeds) were lost to a reboot of linbox01 on 2026-12-05 and started again on 2026-12-06; folders
+  `flow/data/eval_b_e{2,3}_{cfmmix2,cfmft2,cregmix2,cregmix1,mlite15_1,rmfpairadB1,mmixhiB2}_s0` there.
+
 ## 7. Executed and not
 
 - Executed: implementation (`flow/rmf.py`, kind `rmf` in `flow/train_btm.py`, solver through `--pose-run`), nine unit
-  tests (`flow/tests_rmf.py`); the synthetic problem; every training of section 5 and of section 8 plus four
-  follow-ups (`m_mix_hi`, `m_dep_hi`, `m_mix_ad`, `m_dep_ad`); controlled evaluation of all; the tracker on eval2 for
-  the models of 6.4, three seeds for the five leading configurations.
-- Running (2026-12-04): the fresh suite eval3, seed 0, for `m_mix_hi` and `m_mix` at two steps and `rmf_pair_ad` at
-  one.
+  tests (`flow/tests_rmf.py`); the synthetic problem; every training of sections 5, 8 and 6.6; controlled evaluation
+  of all; the tracker on eval2 and eval3 for the models of 6.4 and 6.5, three seeds for the leading configurations.
+- Started, not read (2026-12-06): the fourteen tracker runs named in 6.6.
 - Not done: Jetson timing (at one step the graph is that of the existing one-step pose stage plus a folded bias);
-  timing of the 64-hypothesis variant; a second training seed of any model; the `--times end` network with the
-  source mix; `--rmf-form map` on the two-time network in perception.
+  timing of the 64-hypothesis variant; figures (`flow/btm_plots.py` is committed untested, without its
+  `flow/btm_figs/spec.json`).
 - Not explained: `flow/README.md` gives 1390 for one pose step of the deployed model; measured here 1364.
+- Machines: linbox01 (`~/tracking-flow`, scene suites, tracker judge, all tracker result folders), linbox02 and
+  linbox03 (`~/tracking-flow` with a pip-installed venv, training data, runs). Queues: `flow/btm_queue.sh` with
+  `btm_jobs*.txt`. Checkpoints and result files stay there and under the ignored `flow/runs/`; none are in git.
 
 ## 8. Ablations towards beating the deployed pose stage (started 2026-12-03)
 

@@ -6,9 +6,9 @@ time-independent flow or its terminal map directly, as in Lee et al., *Beckmann 
 Flows to One-Step Maps* (arXiv 2608.01692v4)? Nothing here changes the deployed configuration; the frozen model, the
 verifier, the refinement and the tracker are used as they are.
 
-Status (2026-12-03): mathematics below; implementation, tests and the synthetic problem are done, the trainings and
-evaluations are running. Results, limits and the list of executed experiments follow when they are in. A second line
-with the same question and the same evaluation, Riemannian MeanFlow, is in `flow/RMF.md`.
+Status (2026-12-06): mathematics in section 1, results in section 2. Outcome: negative. The directly trained
+terminal map is clearly worse than supervised regression of the same network; no one-step model of this line matches
+the deployed two-step stage through the tracker. Nothing was deployed. The MeanFlow line is in `flow/RMF.md`.
 
 ## 1. Mathematics
 
@@ -141,3 +141,75 @@ where the two are expected to differ.
 
 One more link: the paper's "noisy boundary anchor" (appendix J.2, | T(I_s) - x1 |^2 for s > 0.8), extended to all s,
 is exactly the regression loss. `--anchor` therefore moves the objective continuously from the paper's to regression.
+
+## 2. Results
+
+Trainings of 30,000 steps on the GPU machines; evaluation as described in `flow/RMF.md` section 6 (same scenes,
+same metrics, truth for scoring only). Result files are on the machines under `flow/runs/btm_eval/`, not in git.
+
+### 2.1 Commands
+
+    python -m flow.tests_btm                                   # 16 tests: geometry, derivative, losses, interface
+    python -m flow.btm_toy [--atoms 5|1]                       # synthetic problem
+    python -m flow.train_btm {afm,btm,reg} --run flow/runs/NAME [--schedule quad] [--init fm]
+    python -m flow.evaluate_btm controlled NAME=flow/runs/NAME/model.pt:STEPS[:H] ...
+    python -m flow.propose --eval flow/data/eval_X --pose-run flow/runs/NAME/model.pt --solver-steps N [--pose-h H]
+    python -m flow.evaluate_btm pipeline --ref REF_FOLDER FOLDERS...       # after the tracker judge
+
+### 2.2 Synthetic problem (atoms with known weights on SO(3) x R^3)
+
+| run | share error | distance to the nearest atom |
+|---|---|---|
+| autonomous flow, linear, 6 time units | 0.0023 | 0.034 |
+| map, linear interpolant | 0.003 | 0.312 after one application, 0.083 after two, 0.050 after three |
+| map, quadratic interpolant | 0.332 | 0.064 after three |
+| regression | 0.176 (shares wrong) | |
+
+With one atom the map with the linear interpolant diverged (about step 4,500); with the quadratic one it reached
+0.180 / 0.027 after one / two applications, regression 0.043 after one, the autonomous flow 0.016.
+
+- With several atoms the map allocates the mass correctly, which regression cannot, but one application does not
+  land on the atoms.
+- With one target, the case of section 1.7 and of perception, regression is better and the map can be unstable.
+
+### 2.3 Perception, controlled (local / deploy share within 10 deg, 10 mm after refinement)
+
+| model | applications or steps | local | deploy |
+|---|---|---|---|
+| deployed flow matching | 1 / 2 / 4 / 8 | 0.557 / 0.756 / 0.820 / 0.838 | 0.107 / 0.165 / 0.195 / 0.208 |
+| distilled one-step model | 1 | 0.602 | 0.117 |
+| regression | 1 / 2 / 3 | 0.586 / 0.807 / 0.859 | 0.113 / 0.204 / 0.249 |
+| regression from the deployed weights | 1 / 2 | 0.657 / 0.862 | 0.136 / 0.248 |
+| map, linear | 1 / 2 / 3 | 0.221 / 0.357 / 0.404 | |
+| map, quadratic | 1 / 2 / 3 | 0.195 / 0.302 / 0.345 | |
+| map from the deployed weights | 1 / 2 | 0.418 / 0.652 | 0.079 / 0.151 |
+| autonomous flow, linear, step 1 / 0.5 / 0.25 / 0.25 | 1 / 2 / 4 / 8 | 0.332 / 0.666 / 0.755 / 0.902 | / 0.138 / 0.174 / 0.273 |
+| autonomous flow, quadratic, same steps | 1 / 2 / 4 / 8 | 0.000 / 0.755 / 0.869 / 0.908 | / 0.189 / 0.229 / 0.289 |
+
+- The map did not diverge in perception but is far behind regression at every count; the transport term does not
+  shrink in training (the derivative along the path through the piecewise features is noisy).
+- Regression is the best one-step model here, as section 1.7 predicts for a target of one pose.
+- The autonomous flow is not a one-step method; at 4 to 8 steps it is better than the deployed flow at the same count.
+
+### 2.4 Through the tracker (eval2, seed 0; deployed 1407 / 35 / 158)
+
+| pose stage | evaluations | correct / wrong / none | p (correct) |
+|---|---|---|---|
+| deployed model, one step | 1 | 1364 / 30 / 206 | < 0.001 |
+| distilled one-step model | 1 | 1375 / 30 / 195 | |
+| regression | 1 | 1366 / 35 / 199 | |
+| regression from the deployed weights | 1 | 1384 / 30 / 186 | 0.002 |
+| regression | 2 | 1401 / 41 / 158 | |
+| regression from the deployed weights | 2 | 1397 / 41 / 162 | |
+| autonomous flow, linear | 2 | 1400 / 36 / 164 | |
+| autonomous flow, quadratic | 2 | 1392 / 40 / 168 | 0.04 |
+
+The map itself was not sent through the tracker: it is behind regression in every controlled figure.
+
+### 2.5 Limits and what was not done
+
+- One trained model per recipe and one proposal seed for this line; eval3 not run for it.
+- Source mix and noisy target for the map and for regression: not run, except regression with the source mix in the
+  controlled evaluation (`flow/RMF.md` 6.6).
+- No claim of exact transport on the manifold and none of novelty; section 1 states what is and is not shown.
+- No Jetson timing, no figures.
