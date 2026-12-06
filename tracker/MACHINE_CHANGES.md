@@ -43,6 +43,7 @@ Everything else below is in the user's home directory or the repository.
 | `~/flow_probe/tanh2/` (2026-11-27) | the deployed engines: tanh-GELU, Euler 4 + 2 (two pose-stage engines built there, the other five copied from `~/flow_probe/tanh`), and the hints of the 1,600 scenes | 0.7 GB with the graphs | `rm -rf ~/flow_probe/tanh2` |
 | `~/flow_probe/idle/`, `~/flow_probe/runs/` (2026-11-27) | timings of the idle experiment; hints, timings and two engine dumps (0.5 GB each) of the runs for the engine-against-PyTorch comparison and the speed ideas; `refine*.fp32.engine` copied from `relu/` into `tanh/` and `tanh2/` | about 1.2 GB | `rm -rf ~/flow_probe/idle ~/flow_probe/runs ~/flow_probe/tanh*/refine*.fp32.engine` |
 | `~/flow_probe/{tanh1,p2,p1,rf3,p2rf3,p2s1rf3,p1s1rf3,p2s1}/`, `~/flow_probe/idle2/`, `~/flow_probe/idle3/`, `~/flow_probe/cam/` (2026-11-28) | engine sets of the speed variants (one pose step, two and one position-stage steps, three refinement steps, and combinations): only the changed graphs and their engines are files (about 0.6 GB), the rest are links into `tanh2/` and each other; timings of the second and third idle rounds; `cam/`: 180 real pairs of the two cameras (object on a shelf, 219 MB), one cloud as CSV and the logs of the tracker and the inference process on the live cameras (the capture program was started and stopped again, nothing was changed); more hints, timings and the ReLU dump in `~/flow_probe/runs/` | about 1.5 GB | `rm -rf ~/flow_probe/{tanh1,p2,p1,rf3,p2rf3,p2s1rf3,p1s1rf3,p2s1,idle2,idle3,cam}` |
+| in `~/flow_probe/cam/` (2026-11-29) | `avg.cpp`, `avg` (mean depth per pixel of a pair file; compiled against `~/tracker/build/libtrk_core.a`), `avg.bin`, `avg_now.bin`, `now.pairs` (180 pairs of the scene as it was, 257 MB; the capture program ran for about 30 s and was stopped), `capture_now.log`. `trk_calib` was run on `shelf.pairs` and wrote nothing | 0.3 GB | with `cam/` above |
 | `~/flow_probe/p2rf3/` (2026-11-28, the deployed engines) | made self-contained: the links were replaced by copies of the engines (position stage from `p2/`, pose stage and verifier from `tanh2/`, refinement from `rf3/`), `deploy.json` written by hand; `~/flow_live/build/trk_flow` rebuilt (last-pose prior on by default, `--keepalive-ms`) | 428 MB | `rm -rf ~/flow_probe/p2rf3` (then `trk_flow` needs another `--engines` folder) |
 
 Unchanged: `~/capture/` (capture program from the earlier task; only its existing build is run).
@@ -90,6 +91,15 @@ Added on 2026-11-27 (investigation and speed ideas), inside `~/tracking-flow/`: 
 rf3, rf4, vp256, n256, distill1, p256, mid}` and `eval_rp_*` (replays of engine inputs, with the dumps copied from the
 Jetson, 0.5 GB each); training runs `flow/runs/{few_distill1, flow_p256, flow_mid}` (GPU memory capped at 4 GB, started
 only when that much is free; proposals capped at 2 GB); `flow/*.py` copied again. No package was installed.
+
+Added on 2026-11-28 (fresh evaluation set, robustness sets, verifier runs), inside `~/tracking-flow/`: `judge/` (copy
+of `tracker/{CMakeLists.txt, src, third_party, tests, config}` and `capture/`, a link to `models/`, and
+`judge/tracker/build/` with `trk_hint_eval`, built with the system `g++` 11.5 and `cmake`, `-DTRK_TUNE=OFF
+-DTRK_WERROR=OFF`; the tracker runs of the evaluations are now done here); `queue8.sh`, `queue8.log`, `queue8.out`;
+scene sets `flow/data/eval3` and `eval3_{ext0, ext2, ext4, ext8, noise2, noise3, depth1, depth2, edge}` (2.5 GB each,
+25 GB), result folders `flow/data/eval_q8_*`, `flow/data/gen_*.log`; training runs `flow/runs/{verifier_d,
+verifier_s1}`; `flow/{scene, make_data, verifier, propose, evaluate, compare}.py` copied again. No package was
+installed. Scene generation and the tracker runs use up to 8 and 4 cores at low priority (`nice`).
 
 Nothing outside `~/tracking-flow/` was changed. The GPU is shared: two early runs at batch 128 ran out of memory
 while another user's job was on it.

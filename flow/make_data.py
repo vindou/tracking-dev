@@ -69,7 +69,8 @@ def _eval_scene(arg):
     global _rig
     if _rig is None:
         _rig = scene.Rig()
-    seed, cat = arg
+    seed, cat, knobs = arg
+    scene.KNOBS.update(knobs)
     rng = np.random.default_rng(seed)
     T, depth, labels, _ = scene.make_scene(_rig, rng, scene.CATEGORIES[cat])
     return T, depth, [np.packbits(l) for l in labels]
@@ -79,8 +80,9 @@ def evalset(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     cats = [c for c in scene.CATEGORIES for _ in range(a.per_cat)]
+    knobs = {"ext": a.ext_scale, "noise": a.noise_scale, "depth": a.depth_scale, "edge": a.edge}
     with Pool(a.procs) as pool:
-        r = pool.map(_eval_scene, [(a.seed + i, c) for i, c in enumerate(cats)], chunksize=4)
+        r = pool.map(_eval_scene, [(a.seed + i, c, knobs) for i, c in enumerate(cats)], chunksize=4)
     with open(out / "scenes.bin", "wb") as f:
         f.write(b"TRKSCENE" + struct.pack("<IIII", 1, len(r), scene.W, scene.H))
         for T, depth, _ in r:
@@ -121,5 +123,9 @@ if __name__ == "__main__":
     e.add_argument("--out", default="flow/data/eval")
     e.add_argument("--seed", type=int, default=990001)
     e.add_argument("--procs", type=int, default=8)
+    e.add_argument("--ext-scale", type=float, default=1.0, help="robustness sets (scene.KNOBS): factor on the camera pose error")
+    e.add_argument("--noise-scale", type=float, default=1.0, help="factor on the disparity noise")
+    e.add_argument("--depth-scale", type=float, default=0.0, help="relative depth scale error (camera A +, camera B -)")
+    e.add_argument("--edge", action="store_true", help="the object anywhere in the work volume and in the images")
     a = ap.parse_args()
     train(a) if a.cmd == "train" else evalset(a)

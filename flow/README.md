@@ -35,7 +35,8 @@ of the truth; wrong = accepted and farther; none = nothing accepted. Both column
   Euler steps and gives the same result within the noise; see "Deployed configuration".
 - If the learned path hands nothing over, the tracker continues with the classical search. Counting that: about 1420 /
   60 / 120 (the classical part varies by a few scenes between runs).
-- The minimum score of the verifier (0.85) was chosen on this same set; the figure is not confirmed on fresh scenes.
+- The minimum score of the verifier (0.85) was chosen on this same set. On fresh scenes the deployed configuration
+  gives 1356 / 55 / 189 against 937 / 139 / 524 for the classical search; see "Fresh scenes and robustness".
 
 ## Deployed configuration (Jetson Orin Nano, TensorRT 10.3)
 
@@ -335,6 +336,46 @@ An evaluation folder holds links to `scenes.bin`, `meta.npz` and `baseline.csv` 
 (`flow/remote_eval.sh` makes them). Compare models through the tracker, not on the validation numbers of the
 trainer: three times a model that looked better on validation was not better through the tracker.
 
+## Fresh scenes and robustness (2026-11-28 and 29)
+
+A second set of 1,600 scenes (`flow/data/eval3` on the GPU machine, seed 880001, 320 per kind), used for no choice of
+any kind, and sets of the same seed in which one property of the scenes is changed (`make_data eval --ext-scale,
+--noise-scale, --depth-scale, --edge`; the random numbers are the same, so the scenes differ only in that property).
+Deployed configuration in PyTorch (Euler 2 + 2, 3 refinement steps, threshold 0.85); correct / wrong / none; tracker
+runs on the GPU machine (`trk_hint_eval` built there; same output as the Mac build).
+
+| scenes | flow + verifier + ICP | classical search |
+|---|---|---|
+| as trained (camera poses off by 0.15 degrees, 1 mm sigma) | 1356 / 55 / 189 | 937 / 139 / 524 |
+| camera poses exact | 1374 / 49 / 177 | 944 / 156 / 500 |
+| camera pose error x 2 (0.3 degrees, 2 mm) | 1164 / 76 / 360 | 820 / 140 / 640 |
+| x 4 (0.6 degrees, 4 mm) | 435 / 247 / 918 | 330 / 276 / 994 |
+| x 8 (1.2 degrees, 8 mm) | 40 / 198 / 1362 | 44 / 265 / 1291 |
+| disparity noise x 2 | 1102 / 28 / 470 | 809 / 87 / 704 |
+| disparity noise x 3 | 802 / 14 / 784 | 576 / 61 / 963 |
+| depth scale: camera A 1 % far, camera B 1 % near | 573 / 28 / 999 | 410 / 63 / 1127 |
+| depth scale 2 % | 61 / 50 / 1489 | 53 / 60 / 1487 |
+| object anywhere in the work volume and the images (no margins) | 1286 / 51 / 263 | 898 / 132 / 570 |
+
+By kind on the fresh set (flow, classical in brackets): clean 320 (315), hand 252 (223), rod 319 (288), structures
+288 (47), everything 177 (64).
+
+- The figure on fresh scenes is about 45 correct poses lower and 15 wrong ones higher than on `eval2` (three seeds of
+  the same configuration there: 1407 / 35 / 158, 1396 / 40 / 164, 1400 / 43 / 157). The advantage over the classical
+  search is the same.
+- What the pipeline does not tolerate is the two cameras disagreeing: pose errors of 0.6 degrees and 4 mm per camera,
+  or depth scales 2 % apart, remove most correct poses, and the wrong poses rise. The classical search falls at the
+  same rate, so the limit is in the tracker's ICP and fit check on the merged cloud, not in the proposals. The
+  tracker's calibration (`trk_calib`) is the remedy; it was not available in the camera run (see "Not done").
+- More depth noise costs correct poses but not wrong ones.
+- On the fresh set: Runge-Kutta 4 + 4 with 6 refinement steps 1376 / 52 / 172 (against deployed +48 -28, p = 0.03);
+  Euler 4 + 4 with 6 refinement steps 1362 / 62 / 176 (+40 -34); no verifier 1325 / 170 / 105; threshold 0.5:
+  1363 / 81 / 156; 0.7: 1366 / 65 / 169; 0.95: 1341 / 36 / 223. The threshold 0.85 is not at a special point; lower
+  and higher trade correct poses against wrong ones as on `eval2`.
+- Verifier trained on the outputs of the deployed solver (`verifier --flow-steps 2 --refine-steps 3`): 1353 / 58 /
+  189 on the fresh set, 1399 / 39 / 162 on `eval2`. A second seed of the standard verifier: 1346 / 55 / 199 and
+  1398 / 35 / 167. Neither differs from the deployed verifier (all p > 0.09); the deployed one is kept.
+
 ## What was tried and left out
 
 The code of everything below is in git at the commit "Checkpoint: verifier, encoder and training experiments"
@@ -367,7 +408,9 @@ the verifier is 1359 / 142 / 99, and two seeds of it differ by +31 -34 scenes (t
   cameras (2026-11-28, object on a shelf near the edge of the work volume, no calibration file, no background map):
   the proposals take the same time as with synthetic scenes (networks 59 ms, capture to publication 81 ms), but only
   2 of 401 gave a hypothesis that passed the verifier and none was accepted; the tracker alone accepted a pose in
-  under 1 % of its cycles. Not analysed further. `trk_flow` is not in `viewer/demo.sh`.
+  under 1 % of its cycles. `trk_calib` on that recording found no pose with either camera alone, and the two
+  cameras' clouds of the static scene share no surface to align (2026-11-29), so the calibration error of the rig is
+  not known; by the robustness sets, more than about 0.3 degrees would explain the result. `trk_flow` is not in `viewer/demo.sh`.
 - On the M2 a whole proposal takes 1 to 3.6 s with the Runge-Kutta solver.
 - No uncertainty output for the filter.
 - The remaining wrong poses pass both the verifier and the tracker's fit check; most are in heavy clutter.

@@ -133,7 +133,7 @@ def errors(q, p, q1, p1):
 
 
 @torch.no_grad()
-def candidates(flow, table, P, cam, q1, p1, per_scene, g=None):
+def candidates(flow, table, P, cam, q1, p1, per_scene, g=None, flow_steps=4, refine_steps=None):
     """per_scene candidate poses for each scene, refined, with labels. A quarter are perturbed true poses; half are
     flow outputs from a uniformly random rotation at a centre 25 mm (sigma) from the truth, as the second stage of the
     inference; a quarter are flow outputs from the base around the truth. Returns rep [M], q, p, label, and the
@@ -147,14 +147,14 @@ def candidates(flow, table, P, cam, q1, p1, per_scene, g=None):
     q_base, p_base = model.sample_source(q1[rep], p1[rep], g)
     qs = torch.where((kind == 3)[:, None], q_base, q_far)
     ps = torch.where((kind == 3)[:, None], p_base, p1[rep] + rn(M, 3) * 0.025)
-    qf, pf = model.generate(flow, table, P[rep], cam[rep], qs, ps, 4, solver="euler")
+    qf, pf = model.generate(flow, table, P[rep], cam[rep], qs, ps, flow_steps, solver="euler")
     scale = torch.rand(M, 1, device=dev, generator=g)                          # spread of the perturbation: up to 12 deg, 12 mm
     qn = geom.qmul(q1[rep], model.qexp(rn(M, 3) * scale * 0.12))
     pn = p1[rep] + rn(M, 3) * scale * 0.007
     q0 = torch.where((kind == 0)[:, None], qn, qf)
     p0 = torch.where((kind == 0)[:, None], pn, pf)
     er0, ep0 = errors(q0, p0, q1[rep], p1[rep])
-    q, p = icp(table, P[rep], q0, p0)
+    q, p = icp(table, P[rep], q0, p0) if refine_steps is None else icp(table, P[rep], q0, p0, iters=refine_steps)
     er, ep = errors(q, p, q1[rep], p1[rep])
     return rep, q, p, ((er < OK_DEG) & (ep < OK_MM)).float(), (er0, ep0, er, ep)
 
@@ -168,13 +168,13 @@ def auc(score, label):
 
 
 @torch.no_grad()
-def validate(net, flow, table, d, dev, per_scene=8):
+def validate(net, flow, table, d, dev, per_scene=8, **kw):
     net.eval()
     g = torch.Generator(device=dev).manual_seed(21)
     S, Y, E = [], [], []
     for i in range(0, 512, 32):
         P, cam, _, _, _, _, q1, p1 = T.make_batch(d, torch.arange(i, i + 32), dev, g)
-        rep, q, p, y, err = candidates(flow, table, P, cam, q1, p1, per_scene, g)
+        rep, q, p, y, err = candidates(flow, table, P, cam, q1, p1, per_scene, g, **kw)
         S.append(net(table, P[rep], cam[rep], q, p)), Y.append(y), E.append(torch.stack(err, 1))
     net.train()
     s, y, e = torch.cat(S), torch.cat(Y), torch.cat(E)
@@ -208,8 +208,11 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--val-every", type=int, default=2500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--flow-steps", type=int, default=4, help="Euler steps of the flow outputs it is trained on")
+    ap.add_argument("--refine-steps", type=int, default=0, help="refinement steps before the label and the score (0: the default of icp)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
+    kw = dict(flow_steps=a.flow_steps, refine_steps=a.refine_steps or None)
     dev = torch.device(a.device)
     torch.manual_seed(a.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -227,7 +230,7 @@ def main():
     acc, t0 = np.zeros(3), time.time()
     for step in range(1, a.steps + 1):
         P, cam, _, _, _, _, q1, p1 = T.make_batch(d, torch.randint(512, S, (a.batch,)), dev)
-        rep, q, p, y, _ = candidates(flow, table, P, cam, q1, p1, a.per_scene)
+        rep, q, p, y, _ = candidates(flow, table, P, cam, q1, p1, a.per_scene, **kw)
         s = net(table, P[rep], cam[rep], q, p)
         loss = F.binary_cross_entropy_with_logits(s, y)
         opt.zero_grad(set_to_none=True)
@@ -240,7 +243,7 @@ def main():
             r = dict(step=step, min=(time.time() - t0) / 60, bce=acc[0] / acc[2], pos=acc[1] / acc[2])
             acc[:] = 0
             if step % a.val_every == 0 or step == a.steps:
-                r.update(validate(net, flow, table, d, dev))
+                r.update(validate(net, flow, table, d, dev, **kw))
                 torch.save({"model": net.state_dict(), "width": 1, "step": step, "config": vars(a)}, run / "model.pt")
             print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()}), flush=True)
             log.write(json.dumps(r) + "\n")

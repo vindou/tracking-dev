@@ -20,6 +20,14 @@ BASELINE = 0.050       # D435 stereo baseline, m (for the disparity noise model)
 CLOUD_STRIDE = 2       # the flow module takes every 2nd pixel in rows and columns
 
 
+# Departures from the scenes the model was trained on, for robustness sets (make_data eval --ext-scale ...). The random
+# numbers drawn are the same for every value, so two sets of the same seed differ only in the size of the effect.
+#   ext: factor on the camera pose error (1 = 0.15 degrees, 1 mm sigma)      noise: factor on the disparity noise
+#   depth: relative depth scale error, camera A too far and camera B too near by this much
+#   edge: the object anywhere in the work volume and in the images (no margins)
+KNOBS = {"ext": 1.0, "noise": 1.0, "depth": 0.0, "edge": False}
+
+
 class Rig:
     def __init__(self):
         cfg = json.load(open(ROOT / "tracker/config/tracker.json"))
@@ -55,7 +63,9 @@ class Rig:
     def sample_pose(self, rng, margin_px=70, zmin=0.27, zmax=0.72):
         """Random orientation; centroid inside the work volume and in view of both cameras at zmin..zmax."""
         while True:
-            p = rng.uniform(self.wv_min + 0.05, self.wv_max - 0.05)
+            if KNOBS["edge"]:
+                margin_px = 0
+            p = rng.uniform(self.wv_min + (0.0 if KNOBS["edge"] else 0.05), self.wv_max - (0.0 if KNOBS["edge"] else 0.05))
             ok = True
             for c in range(2):
                 u, v, z = self.project(c, p)
@@ -246,16 +256,16 @@ def render(rig, rng, T_rig_obj, clutter=(), sigma_d=None, extrinsic_error=True):
     for m in clutter:
         scene.add_triangles(o3d.core.Tensor(np.asarray(m.vertices, np.float32)), o3d.core.Tensor(np.asarray(m.faces, np.uint32)))
     if sigma_d is None:
-        sigma_d = rng.uniform(0.05, 0.22)
+        sigma_d = rng.uniform(0.05, 0.22) * KNOBS["noise"]
     depth, labels = [], []
     for c in range(2):
         T = rig.T_rig_cam[c]
         if extrinsic_error:
-            T = geom.make_T(geom.rotvec_R(rng.normal(size=3) * np.radians(0.15)) @ T[:3, :3], T[:3, 3] + rng.normal(size=3) * 0.001)
+            T = geom.make_T(geom.rotvec_R(rng.normal(size=3) * np.radians(0.15) * KNOBS["ext"]) @ T[:3, :3], T[:3, 3] + rng.normal(size=3) * 0.001 * KNOBS["ext"])
         dirs = rig.dirs_cam[c] @ T[:3, :3].T
         rays = np.hstack([np.broadcast_to(T[:3, 3], dirs.shape), dirs]).astype(np.float32)
         ans = scene.cast_rays(o3d.core.Tensor(rays))
-        z = ans["t_hit"].numpy().reshape(H, W).astype(np.float64)
+        z = ans["t_hit"].numpy().reshape(H, W).astype(np.float64) * (1.0 + KNOBS["depth"] * (1 - 2 * c))
         n = ans["primitive_normals"].numpy()
         cosang = np.abs(np.einsum("ij,ij->i", n, dirs) / np.linalg.norm(dirs, axis=1)).reshape(H, W)
         depth.append(sensor_model(z, cosang, INTR[c][0], rng, sigma_d))
