@@ -11,6 +11,7 @@ Pose tracking of one known object with two Intel RealSense D435i on a Jetson Ori
 | `flow/deploy/` | learned pose proposals on the Jetson: `trk_flow` (C++, TensorRT) and the deployed ONNX graphs | `docs/flow/README.md` |
 | `flow/` (the rest) | development of the proposals, by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `reference/` (the pipeline in PyTorch), `export/` (checkpoint to ONNX), `evaluation/`, `checkpoints/` (released model, Git LFS) | `docs/flow/README.md` |
 | `viewer/` | live viewer and demo script (Mac) | `docs/viewer/DEMO.md` |
+| `model_tools/` | a STEP or mesh file -> the tracker's representations of the object (`.stl`, `.model`, `.sdf`) | `docs/model_tools/README.md` |
 | `models/`, `assets/` | the test object and rig: tracker models, CAD, camera transforms | |
 | `docs/` | design, test reports, deviations, machine log | |
 
@@ -32,7 +33,7 @@ Run everything from the repository root through `uv run`, which uses that enviro
 
 ```
 uv run python viewer/viewer.py --host 192.168.55.1
-uv run python tracker/tools/make_model.py --step assets/test_object.step --out models
+uv run python model_tools/make_model.py assets/test_object.step --out models
 uv run python -m flow.evaluation.demo
 ```
 

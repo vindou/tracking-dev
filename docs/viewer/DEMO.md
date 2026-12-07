@@ -23,8 +23,8 @@ Jetson: d435_capture -> trk_tracker -> trk_bridge  ==USB network==>  Mac: viewer
    ```
 4. **Models.** `models/test_object.stl`, `models/test_object.model` and `models/rig.stl` must exist. To make them again:
    ```
-   uv run python tracker/tools/make_model.py --step assets/test_object.step --out models
-   uv run python tracker/tools/make_model.py --rig assets/test_rig_main_assem.step --out models
+   uv run python model_tools/make_model.py assets/test_object.step --out models
+   uv run python model_tools/make_model.py --rig assets/test_rig_main_assem.step --out models
    ```
 
 ## Run
