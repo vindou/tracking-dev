@@ -5,7 +5,7 @@ proposals it does not believe, and the tracker's own ICP and fit check decide. T
 is meant to be deployed, its training, its evaluation through the tracker core, and a viser demo.
 
 Status: evaluated on synthetic scenes through the tracker core on the Mac, and live on the Jetson: an inference
-process (`live/trk_flow`, C++ with TensorRT) feeds the tracker's hint buffer while the tracker searches, tested with
+process (`deploy/trk_flow`, C++ with TensorRT) feeds the tracker's hint buffer while the tracker searches, tested with
 synthetic scenes played into the pair buffer (about 175 ms per depth pair). Not tested with the cameras or on real
 data (see "Not done").
 
