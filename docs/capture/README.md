@@ -1,5 +1,7 @@
 # d435_capture
 
+*Paths in this document are relative to `capture/` in the repository unless they start with another top-level folder.*
+
 Captures 848x480 Z16 depth at 90 fps from two free-running Intel RealSense D435i cameras on a Jetson Orin Nano, pairs the
 frames by timestamp (mutual nearest, tolerance half a frame period, about 5.56 ms), and publishes the pairs in POSIX shared
 memory for a second process. There is no hardware sync: the two frames of a pair are 0 to 5.6 ms apart in capture time.

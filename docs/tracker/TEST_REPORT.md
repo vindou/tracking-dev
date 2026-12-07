@@ -1,5 +1,7 @@
 # Test report: object tracker and live viewer
 
+*Paths in this document are relative to `tracker/` in the repository unless they start with another top-level folder.*
+
 Date of the final runs: 2026-11-18 (Mac). The Jetson clock is about 8 h behind and set to 2023; Jetson log time stamps
 use that clock. Every value below comes from the log file named in its row (paths relative to `tracker/logs/`).
 The log files themselves are not on `main`: they are on the branch `archive/with-test-logs` (36 MB).

@@ -4,7 +4,7 @@ Negatives and positives come from the pipeline itself (as MegaPose): outputs of 
 start the inference uses, plus perturbed true poses, all refined with icp() and labelled by their error after
 refinement.
 
-   python -m flow.training.train_verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier"""
+   python -m flow.training.train_verifier --flow flow/checkpoints/flow.pt --run flow/runs/verifier"""
 import argparse
 import json
 import math
@@ -79,10 +79,10 @@ def validate(net, flow, table, d, dev, per_scene=8, **kw):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--flow", default="flow/runs/flow/model.pt", help="the flow model whose outputs are judged")
+    ap.add_argument("--flow", default="flow/checkpoints/flow.pt", help="the flow model whose outputs are judged")
     ap.add_argument("--run", default="flow/runs/verifier")
     ap.add_argument("--data", default="flow/data/train")
-    ap.add_argument("--table", default="flow/data/table.npy")
+    ap.add_argument("--table", default="flow/checkpoints/table.npy")
     ap.add_argument("--steps", type=int, default=15000)
     ap.add_argument("--batch", type=int, default=48, help="scenes per step")
     ap.add_argument("--per-scene", type=int, default=8)

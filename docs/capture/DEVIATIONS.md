@@ -1,5 +1,7 @@
 # Deviations and interpretations
 
+*Paths in this document are relative to `capture/` in the repository unless they start with another top-level folder.*
+
 Each item: what the task says, what was done, and why. Items marked **deviation** differ from the task; the others are
 interpretations of requirements that were open.
 

@@ -1,0 +1,1 @@
+{"stage1_steps": 2, "pose_steps": 2, "refine_steps": 3, "activation": "GELU(tanh)"}

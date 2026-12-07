@@ -26,12 +26,13 @@ from ..datagen.make_data import MAX_PTS, STORE_RADIUS, load_eval
 from ..datagen.scene import CATEGORIES
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL, VERIFIER, TABLE = "flow/runs/flow/model.pt", "flow/runs/verifier/model.pt", "flow/data/table.npy"
+# the released model (Git LFS): flow matching network, verifier, closest-point table of the object
+MODEL, VERIFIER, TABLE = "flow/checkpoints/flow.pt", "flow/checkpoints/verifier.pt", "flow/checkpoints/table.npy"
 MIN_SCORE = 0.85
 # The solver of the deployed configuration: Euler, 4 steps in the position stage and 2 in the pose stage (7
 # evaluations with the object logits). In PyTorch, through the tracker, 2 pose steps equal 4 Runge-Kutta steps in both
 # stages (33 evaluations) and 8, 6, 5, 4 and 3 Euler steps; through the Jetson engines they give fewer wrong poses
-# and more scenes without one than 4 (flow/README.md).
+# and more scenes without one than 4 (docs/flow/README.md).
 SOLVER, SOLVER_STEPS, STAGE1_STEPS = "euler", 2, 2
 REFINE_STEPS = 3       # point-to-plane steps before the verifier (verifier.icp; the verifier was trained after 6)
 

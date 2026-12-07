@@ -461,7 +461,7 @@ def main():
     ap.add_argument("--fast", action="store_true", help="export one evaluation with every arrangement of FastNet instead")
     ap.add_argument("--fast-stages", default="", help="export whole stages with this arrangement of FastNet (a key of FAST) instead")
     ap.add_argument("--ideas", action="store_true", help="export the verifier rearranged and the one-position graphs for timing instead")
-    ap.add_argument("--deploy", action="store_true", help="export the graphs of the inference process (deploy()) instead; see flow/export/jetson_deploy.sh")
+    ap.add_argument("--deploy", action="store_true", help="export the graphs of the inference process (deploy()) instead; see flow/deploy/build_engines.sh")
     ap.add_argument("--pose-steps", type=int, default=0, help="--deploy: Euler steps of the pose stage (0: the default of flow.reference.propose)")
     ap.add_argument("--stage1-steps", type=int, default=0, help="--deploy: Euler steps of the position stage (0: the default of flow.reference.propose)")
     ap.add_argument("--refine-steps", type=int, default=propose.REFINE_STEPS, help="--deploy: point-to-plane steps of the refinement")

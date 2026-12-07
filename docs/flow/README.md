@@ -78,7 +78,7 @@ engines; preparing the cloud, the seeds and the point sets is not included and w
 | float16 | 23 ms | 150 ms | 173 ms |
 | float32 | 34 ms | 228 ms | 261 ms |
 
-**Current engines** (`export.py --deploy`, `jetson_deploy.sh`, folder `~/flow_probe/p2rf3`; MAXN_SUPER mode, GPU at
+**Current engines** (`export/graphs.py --deploy`, `deploy/build_engines.sh`, folder `~/flow_probe/p2rf3`; MAXN_SUPER mode, GPU at
 1020 MHz, where the earlier engines take 153 ms instead of 173). The 1,600 scenes through `trk_flow` on the Jetson,
 float16, judged by the tracker; all runs have the same inputs:
 
@@ -102,7 +102,7 @@ times: position stage 13.5 ms, pose stage 18.7 with 2 steps and 41.6 with 4 (one
 The GPU clock matters as much as the engines in the live path: left to its governor the clock falls to 306 MHz
 while the inference process waits, and the next proposal then takes about 148 ms of network time instead of 84
 (`jetson_contention.sh`; CPU, memory and the tracker running alongside make no difference). With the lowest clock
-set to 1020 MHz (tracker/MACHINE_CHANGES.md; set at every boot by the systemd unit `gpu-clock-floor.service` since 2026-11-27) the 200-scene live test gives:
+set to 1020 MHz (docs/MACHINE_CHANGES.md; set at every boot by the systemd unit `gpu-clock-floor.service` since 2026-11-27) the 200-scene live test gives:
 
 | engines | correct / wrong / none | scene appears -> pose published, median (p90) | capture -> hints published |
 |---|---|---|---|
@@ -177,7 +177,7 @@ Engine sets on the Jetson (`trk_flow --seed-offset 0, 1, 2`; network time for fo
 
 `live/trk_flow` reads the newest depth pair from the capture buffer while the tracker is in search state, computes
 the hypotheses and publishes up to 16 in the hint buffer `/trk_hints`; the tracker tries them in its next search
-cycle if they are at most 400 ms old (tracker/DESIGN.md section 13). It is the pipeline of `propose.py` in C++ with
+cycle if they are at most 400 ms old (docs/tracker/DESIGN.md section 13). It is the pipeline of `propose.py` in C++ with
 the four engines; `live.py` is the same in Python (numpy) and was the reference for it.
 
 The same 1,600 scenes through the whole process on the Jetson, hints judged by `trk_hint_eval` on the Mac:
@@ -260,7 +260,7 @@ Pose z = (q, p): rotation of the object in the rig frame and position of the mod
 - **Proposals** (`propose.py`). (1) Position: 32 seeds spread over the cloud, each integrated from a random rotation;
   the end positions are grouped and the 4 groups with the most object points are kept. (2) Pose: at each position
   the flow starts from 32 orientations spread over SO(3). (3) Verifier, then grouping (15 mm, 15 degrees); the best of
-  each group goes to the tracker, highest score first, at most 16 (`TrackerCore::set_hints`, tracker/DESIGN.md
+  each group goes to the tracker, highest score first, at most 16 (`TrackerCore::set_hints`, docs/tracker/DESIGN.md
   section 13).
 - **Verifier** (`verifier.py`, 0.53 M parameters). Each end pose is refined by 6 point-to-plane steps against the
   table on its own 512 points, then scored from the residual features of the cloud and from how much of 256 model
@@ -285,26 +285,31 @@ The folder is split by what the code is for. Each stage imports only `core/` and
 | `datagen/` | data generation | `scene.py` (synthetic scenes: clutter, sensor model, rendering), `make_data.py` (training shards and evaluation sets; reader of evaluation sets) |
 | `training/` | training | `train.py` (flow matching of `FlowNet`, closest-point table), `train_verifier.py` (the verifier) |
 | `reference/` | the pipeline in PyTorch | `propose.py` (depth pair -> hypotheses for the tracker): the definition of the pipeline that `export/` turns into graphs and that `evaluation/` and `training/` check models with on a workstation. Not what runs on the Jetson |
-| `export/` | from checkpoint to engines | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes), `jetson_deploy.sh` (builds and times the engines on the Jetson) |
-| `deploy/` | inference on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++, runs the TensorRT engines in float16 and feeds the tracker's hint buffer), `build_jetson.sh`, `live.py` (the same process in Python with numpy and TensorRT, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
+| `export/` | from checkpoint to ONNX graphs | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes) |
+| `deploy/` | inference on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++, runs the TensorRT engines in float16 and feeds the tracker's hint buffer), `build_jetson.sh`, `graphs/` (the deployed ONNX graphs, Git LFS), `build_engines.sh` (builds and times the engines on the Jetson from a folder of graphs), `live.py` (the same process in Python with numpy and TensorRT, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
 | `evaluation/` | evaluation and demo | `evaluate.py`, `compare.py` (tracker runs and the table; paired comparison with the exact sign test), `remote_eval.sh` (proposals on the GPU machine, tracker runs on the Mac), `trt_eval.py` (the evaluation set through the engines), `replay.py` (PyTorch on the engine inputs written by `trk_flow --dump`), `live_test.sh`, `live_eval.py` (live test on the Jetson without cameras, and its table), `demo.py` (viser demo) |
+| `checkpoints/` | the released model (Git LFS) | `flow.pt`, `verifier.pt`, `table.npy` (closest-point table of the object): the defaults of `reference/`, `export/` and `evaluation/`. `deploy/graphs/` is their export |
 | `tests.py` | | checks of the mathematics |
 
 The deployed path is `training/` (checkpoint) -> `export/` (ONNX graphs, then TensorRT engines built on the Jetson) ->
 `deploy/` (`trk_flow` runs the engines). PyTorch is not on that path at run time: nothing in `deploy/` imports torch or
 any other stage, and the Jetson needs only that folder, the engines and the tracker.
-Generated files are not in git and not part of the code: `flow/data/` (scene sets, table) and `flow/runs/`
-(checkpoints, exports, logs).
+Generated files are not in git and not part of the code: `flow/data/` (scene sets) and `flow/runs/` (training
+runs, exports, logs). To release a newly trained model, copy `flow/runs/NAME/model.pt` over the file in
+`flow/checkpoints/`, export again into `flow/deploy/graphs/` and commit both.
 
-`jetson_deploy.sh` builds the deployed engines. The scripts of the experiments that the sections above cite
+This folder as described here is the branch `dev`. The branch `main` holds only what is needed to build and deploy:
+`flow/deploy/` with the graphs.
+
+The scripts of the experiments that the sections above cite
 (`fewstep.py`, `simulate.py`, `jetson_time.sh`, `jetson_tune*.sh`, `jetson_fast*.sh`, `jetson_contention.sh`,
 `jetson_idle.sh`, `live/fused_probe.cu`; paths of the flat layout before 2026-12-07), the animations (`anim/`) and `presentation/` were removed from `main` on
 2026-12-06; they are on the branch `archive/pre-cleanup`. The one-step experiments (Beckmann transport, Riemannian
 MeanFlow; negative results, nothing deployed) are on the branch `experiment/riemannian-beckmann-transport`
 (`flow/BTM.md`, `flow/RMF.md` there).
 
-Models and data are not in git: `flow/runs/flow/model.pt` (flow), `flow/runs/verifier/model.pt` (verifier),
-`flow/data/table.npy`, `flow/data/train` (24,000 scenes), `flow/data/eval2` (1,600 scenes).
+Data is not in git: `flow/data/train` (24,000 scenes) and `flow/data/eval2` (1,600 scenes) are made again from their
+seeds by the commands below.
 
 ## Run
 
@@ -312,18 +317,20 @@ Models and data are not in git: `flow/runs/flow/model.pt` (flow), `flow/runs/ver
 uv run python -m flow.tests
 uv run python -m flow.datagen.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
 uv run python -m flow.datagen.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
-uv run python -m flow.training.train --make-table                           # closest-point table (needs open3d)
-# on the GPU machine (data and table copied there; see tracker/MACHINE_CHANGES.md); FLOW_GPU_GB=7 limits the memory
+uv run python -m flow.training.train --make-table                           # closest-point table flow/checkpoints/table.npy (needs open3d; already in git)
+# on the GPU machine (data and table copied there; see docs/MACHINE_CHANGES.md); FLOW_GPU_GB=7 limits the memory
 python -m flow.training.train --run flow/runs/flow                             # 30,000 steps of 256; 47 steps/s on an RTX 4090
 python -m flow.training.train_verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier      # 15,000 steps, about 35 min
+# release: cp flow/runs/flow/model.pt flow/checkpoints/flow.pt; cp flow/runs/verifier/model.pt flow/checkpoints/verifier.pt
 # on the Mac
 uv run python -m flow.evaluation.evaluate --eval flow/data/eval_demo          # proposals (about 50 min on an M2), tracker runs, table
 uv run python -m flow.evaluation.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
 uv run python -m flow.evaluation.demo                                         # http://localhost:8090
 # Jetson (ssh jetson): graphs, engines, then the evaluation set through the engines
-uv run python -m flow.export.graphs --deploy --act tanh_gelu --out flow/runs/export_NAME   # the graphs of trk_flow (--stage1-steps, --pose-steps, --refine-steps: other sets)
-flow/export/jetson_deploy.sh start NAME                                      # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min)
-# the deployed folder ~/flow_probe/p2rf3 was put together from the engines of three such exports (tanh2, p2, rf3; tracker/MACHINE_CHANGES.md)
+uv run python -m flow.export.graphs --deploy --act tanh_gelu --out flow/deploy/graphs    # the graphs of trk_flow from flow/checkpoints (--stage1-steps, --pose-steps, --refine-steps: other sets, into another folder)
+flow/deploy/build_engines.sh start NAME [DIR]                                # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min); DIR default flow/deploy/graphs
+# the deployed folder ~/flow_probe/p2rf3 was put together from the engines of three exports (tanh2, p2, rf3; docs/MACHINE_CHANGES.md);
+# flow/deploy/graphs holds exactly those graphs (checked byte for byte), so one build from it gives the same set
 # live path: tracker and inference process on the Jetson
 tracker/tools/sync_to_jetson.sh && flow/deploy/build_jetson.sh          # ~/tracker/build, ~/flow_live/build/trk_flow
 flow/evaluation/live_test.sh 8 0 "hints nohints" && uv run python -m flow.evaluation.live_eval    # 200 scenes with and without hints, about 20 min
@@ -333,7 +340,7 @@ flow/evaluation/live_test.sh 8 0 "hints nohints" && uv run python -m flow.evalua
 
 The demo shows the stored Runge-Kutta run (`flow/data/eval_demo`) and calls the solver explicitly.
 
-The copy of this folder on the GPU machine (`~/tracking-flow`, `tracker/MACHINE_CHANGES.md`) still has the flat layout
+The copy of this folder on the GPU machine (`~/tracking-flow`, `docs/MACHINE_CHANGES.md`) still has the flat layout
 of before 2026-12-07; `evaluation/remote_eval.sh` calls the modules by their new names, so copy `flow/` there again
 before using it.
 

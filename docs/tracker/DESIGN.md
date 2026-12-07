@@ -1,5 +1,7 @@
 # tracker: design
 
+*Paths in this document are relative to `tracker/` in the repository unless they start with another top-level folder.*
+
 Pose tracking of one known rigid object (`assets/test_object.step`) from the depth pairs of `capture/`, and a live viewer.
 Version 1 of this document was written before the main code (after phase 1); section 12 lists what changed during
 the implementation.
@@ -276,7 +278,7 @@ d435_capture -> /d435_pairs --+--> trk_tracker --> /trk_pose, /trk_cloud
   live test (16 hypotheses at most).
 - **Test without cameras**: `trk_scenes` shows scenes of a scenes file in the pair buffer (empty images for 0.7 s,
   then the scene for 2 s); `../flow/evaluation/live_test.sh` runs it with the tracker and the inference process on the Jetson,
-  with and without hints (results: `../flow/README.md`).
+  with and without hints (results: `../docs/flow/README.md`).
 
 ## 14. Switchable CPU paths (added 2026-11-26)
 

@@ -2,7 +2,7 @@
 # Proposals on the GPU machine, tracker evaluation here.   flow/evaluation/remote_eval.sh NAME [EVAL_SET] ["ARGS of flow.reference.propose"]
 # NAME: folder flow/data/eval_NAME on both machines (hints and results); EVAL_SET: scenes folder under flow/data
 # (default eval2). The model, verifier and table are those under ~/tracking-flow on the GPU machine.
-# The GPU machine has its own virtual environment (~/tracking-flow/.venv, tracker/MACHINE_CHANGES.md); here: uv.
+# The GPU machine has its own virtual environment (~/tracking-flow/.venv, docs/MACHINE_CHANGES.md); here: uv.
 # SKIP_REMOTE=1: the proposals are already there; only copy them and run the tracker.
 set -e
 cd "$(dirname "$0")/../.."

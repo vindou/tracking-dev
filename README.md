@@ -2,13 +2,17 @@
 
 Pose tracking of one known object with two Intel RealSense D435i on a Jetson Orin Nano.
 
-| folder | what | start with |
+**This is the branch `dev`: everything in `main` plus the development side of the flow module.**
+
+| folder | what | document |
 |---|---|---|
-| `capture/` | camera capture process: synchronised depth pairs into a shared buffer | `capture/README.md` |
-| `tracker/` | the tracker (C++): search, ICP, fit check, filter, logs, tools | `tracker/README.md` |
-| `flow/` | learned pose proposals for the tracker in search state. Split by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `reference/` (the pipeline in PyTorch, for export and evaluation), `export/` (checkpoint to ONNX graphs and TensorRT engines), `deploy/` (inference on the Jetson: C++ with TensorRT), `evaluation/` | `flow/README.md` |
-| `viewer/` | live viewer and demo script | `viewer/DEMO.md` |
+| `capture/` | camera capture process: synchronised depth pairs into a shared buffer | `docs/capture/README.md` |
+| `tracker/` | the tracker (C++): search, ICP, fit check, filter, tools | `docs/tracker/README.md` |
+| `flow/deploy/` | learned pose proposals on the Jetson: `trk_flow` (C++, TensorRT) and the deployed ONNX graphs | `docs/flow/README.md` |
+| `flow/` (the rest) | development of the proposals, by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `reference/` (the pipeline in PyTorch), `export/` (checkpoint to ONNX), `evaluation/`, `checkpoints/` (released model, Git LFS) | `docs/flow/README.md` |
+| `viewer/` | live viewer and demo script (Mac) | `docs/viewer/DEMO.md` |
 | `models/`, `assets/` | the test object and rig: tracker models, CAD, camera transforms | |
+| `docs/` | design, test reports, deviations, machine log | |
 
 ## Setup
 
@@ -18,6 +22,7 @@ Python is managed by [uv](https://docs.astral.sh/uv/); there is no hand-made vir
 `requirements.txt`. The packages are listed in `pyproject.toml` and pinned in `uv.lock` (Python 3.12).
 
 ```
+git lfs install                                     # once per machine: checkpoints and ONNX graphs are in Git LFS
 curl -LsSf https://astral.sh/uv/install.sh | sh     # once, if uv is not installed (or: brew install uv)
 uv sync                                             # installs Python 3.12 if needed and the pinned packages
 uv run python -m flow.tests                         # check: 8 tests pass
@@ -35,7 +40,7 @@ uv run python -m flow.evaluation.demo
 - uv keeps its environment in `.venv/` (ignored by git); delete the folder and run `uv sync` to rebuild it.
 - The Jetson does not use uv: `flow/deploy/live.py` and `flow/deploy/trt_run.py` run there with the system `python3` of JetPack
   (numpy and `tensorrt` only).
-- The GPU machines used for training have their own environment (`tracker/MACHINE_CHANGES.md`).
+- The GPU machines used for training have their own environment (`docs/MACHINE_CHANGES.md`).
 
 ### C++
 
@@ -63,7 +68,19 @@ From the Mac, two scripts copy the sources to the Jetson (`ssh jetson`) and run 
 
 ```
 tracker/tools/sync_to_jetson.sh        # tracker/ and models/ -> ~/tracker, ~/models; builds the tracker
-flow/deploy/build_jetson.sh              # flow/deploy/ -> ~/flow_live; builds trk_flow
+flow/deploy/build_jetson.sh            # flow/deploy/ -> ~/flow_live; builds trk_flow
+```
+
+### Engines of the flow module
+
+`trk_flow` runs TensorRT engines. Engines are specific to the device and the TensorRT version, so they are not in
+git; the ONNX graphs they are built from are (`flow/deploy/graphs/`, seven graphs, 365 MB, Git LFS):
+
+```
+git lfs pull                                        # if the clone was made without git-lfs
+flow/deploy/build_engines.sh start deployed         # copies the graphs to ~/flow_probe/deployed on the Jetson and builds
+                                                    # float16 engines there with trtexec (detached, about 20 min)
+flow/deploy/build_engines.sh fetch deployed         # prints the timings once the build is done
 ```
 
 **On the Mac** (unit tests and offline tools only; the live programs need Linux, the cameras and TensorRT). Needs
@@ -81,20 +98,31 @@ cmake -S tracker -B tracker/build-mac -G Ninja && ninja -C tracker/build-mac
 evaluations of the flow module. The tracker build targets the processor it is built on; when the programs are
 built on one machine and run on another, add `-DTRK_TUNE=OFF`.
 
-Details, sanitizer builds and options: `capture/README.md`, `tracker/README.md`, `flow/README.md`.
+## Run on the Jetson
 
-Changes made on the machines (Jetson, GPU machine) are listed in `tracker/MACHINE_CHANGES.md`.
+```
+~/capture/build/d435_capture --config ~/capture/capture.conf &                     # depth pairs
+cd ~/tracker && build/trk_tracker --config config/tracker.json &                   # the tracker
+build/trk_bridge --config config/tracker.json &                                    # telemetry for the viewer
+~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/deployed   # pose proposals while the tracker searches
+```
 
-`capture/` cites `rs_investigation/` (measurements of the cameras on the Jetson that its design is based on, and the
-`cpuload` tool its acceptance tests run from `~/rs_investigation` on the Jetson). That folder was removed from `main`
-on 2026-12-07 and is on the branch `archive/with-rs-investigation`.
+On the Mac, `viewer/demo.sh` starts capture, tracker, bridge and the viewer in one step (`docs/viewer/DEMO.md`); it
+does not start `trk_flow`.
 
-What runs on the Jetson: `capture/`, `tracker/`, `flow/deploy/`, `models/` and the engines built by `flow/export/`.
-Everything else (`flow/datagen`, `flow/training`, `flow/evaluation`, `viewer/`, the tools) runs on a workstation.
-Generated data, checkpoints and logs are never in git (`flow/data/`, `flow/runs/`, `tracker/logs/`,
-`capture/test_logs/`, `viewer/demo_logs/`).
+Details, sanitizer builds and options: `docs/capture/README.md`, `docs/tracker/README.md`, `docs/flow/README.md`.
+Changes made on the machines (Jetson, GPU machines): `docs/MACHINE_CHANGES.md`.
 
-Branches: `main` is the deployed state. `archive/pre-cleanup` is `main` before experiment scripts, animations and
-presentation figures were removed (2026-12-06). `archive/with-test-logs` is `main` before the staged layout of `flow/`, with the test logs that the test reports
-cite. `experiment/riemannian-beckmann-transport` holds the one-step
-pose-stage experiments; their results are negative and nothing from them is in `main`.
+## Branches
+
+| branch | what |
+|---|---|
+| `main` | deployment only: the C++ programs, the object models, the deployed ONNX graphs, the viewer. Clone, build, deploy |
+| `dev` | `main` plus the development side of the flow module: data generation, training, the PyTorch reference pipeline, export, evaluation, the released checkpoints (Git LFS) |
+| `archive/with-test-logs` | the state before the staged layout, with the test logs that the test reports cite |
+| `archive/with-rs-investigation` | with `rs_investigation/`: the camera measurements the capture design is based on, and the `cpuload` tool the capture acceptance tests run from `~/rs_investigation` on the Jetson |
+| `archive/pre-cleanup` | with the earlier experiment scripts, animations and presentation figures |
+| `experiment/riemannian-beckmann-transport` | one-step pose-stage experiments; negative results, nothing from them is deployed |
+
+Generated data and logs are never in git (`flow/data/`, `flow/runs/`, `tracker/logs/`, `capture/test_logs/`,
+`viewer/demo_logs/`).

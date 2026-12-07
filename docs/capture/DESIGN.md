@@ -1,5 +1,7 @@
 # d435_capture: design
 
+*Paths in this document are relative to `capture/` in the repository unless they start with another top-level folder.*
+
 Software-paired depth capture from two free-running Intel RealSense D435i cameras on a Jetson Orin Nano.
 First version written before the code; this version agrees with the code as delivered (deviations: DEVIATIONS.md).
 

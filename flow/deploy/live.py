@@ -11,7 +11,7 @@ pair of the capture pair buffer and its cloud, the state of the tracker, and the
 Live: while the tracker is in search state (newest pose record; --always: regardless of the tracker), take the newest
 pair, compute the hypotheses (numpy version of flow/reference/propose.py: seeds, point sets, position stage, grouping of the
 end positions, pose stage with refinement and verifier, grouping) and publish up to 16 of them, best first, with the
-capture time of the pair (HintRecord, tracker/DESIGN.md section 13). The tracker tries them in its next search cycle
+capture time of the pair (HintRecord, docs/tracker/DESIGN.md section 13). The tracker tries them in its next search cycle
 if they are not too old. One line of statistics every 10 s.
 
 Scenes file: the same computation for every scene (format: tracker/src/apps/trk_hint_eval.cpp), written as a hints

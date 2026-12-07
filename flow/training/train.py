@@ -54,7 +54,7 @@ def validate(net, table, d, idx, dev, solver_steps=4, samples=16, n=model.N_POIN
     """Held-out scenes: `samples` source samples per scene (around the true pose) integrated to the data end; share of
     samples, and of scenes with at least one sample, within 10 degrees and 10 mm of the truth, the same for the
     samples that start more than 45 degrees from the truth, and the median errors. This number did not predict the
-    result through the tracker (flow/README.md): compare models with flow.evaluation.evaluate and flow.evaluation.compare."""
+    result through the tracker (docs/flow/README.md): compare models with flow.evaluation.evaluate and flow.evaluation.compare."""
     net.eval()
     g = torch.Generator(device=dev).manual_seed(11)
     acc = {k: [] for k in ("hit", "any", "hit_far", "rot", "pos")}
@@ -85,7 +85,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="flow/data/train")
     ap.add_argument("--run", default="flow/runs/flow")
-    ap.add_argument("--table", default="flow/data/table.npy")
+    ap.add_argument("--table", default="flow/checkpoints/table.npy")
     ap.add_argument("--make-table", action="store_true", help="write the closest-point table of the model and stop (needs open3d)")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--batch", type=int, default=256)

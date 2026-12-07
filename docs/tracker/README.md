@@ -1,5 +1,7 @@
 # tracker
 
+*Paths in this document are relative to `tracker/` in the repository unless they start with another top-level folder.*
+
 Pose tracking of one known rigid object (`assets/test_object.step`) from the depth pairs of `capture/` (two D435i on a
 Jetson Orin Nano), with a live viewer on a Mac.
 
@@ -109,7 +111,7 @@ Optional, with the defaults that keep the behaviour as it was: `hints` (`buffer`
 
 ## Shared-memory rings (pose and cloud buffers)
 
-Same protocol as the capture pair buffer (`capture/README.md`), with a generic header. All values little-endian,
+Same protocol as the capture pair buffer (`docs/capture/README.md`), with a generic header. All values little-endian,
 naturally aligned. Names: `/trk_pose` (256 slots), `/trk_cloud` (4 slots).
 
 ### Header (offset 0, 512 bytes)

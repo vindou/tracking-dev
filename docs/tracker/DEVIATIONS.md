@@ -1,5 +1,7 @@
 # Deviations and interpretations
 
+*Paths in this document are relative to `tracker/` in the repository unless they start with another top-level folder.*
+
 Each item: what the task says, what was done, and why. **Deviation** marks a difference from the task; the other items
 are interpretations of open points.
 

@@ -1,4 +1,4 @@
-"""Network protocol of trk_bridge (tracker/README.md "Network protocol"); layouts as in tracker/src/records/records.hpp.
+"""Network protocol of trk_bridge (docs/tracker/README.md "Network protocol"); layouts as in tracker/src/records/records.hpp.
 All little-endian, fixed size, version fields."""
 import struct
 

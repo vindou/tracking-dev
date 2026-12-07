@@ -1,5 +1,5 @@
 // trk_flow: the inference process of the flow module on the Jetson. Depth pairs -> pose hypotheses for the tracker in
-// search state (hint buffer, tracker/DESIGN.md section 13).
+// search state (hint buffer, docs/tracker/DESIGN.md section 13).
 //
 //   trk_flow --config ~/tracker/config/tracker.json --engines DIR [--tag fp16] [--refine-tag TAG] [--always] [--status 10]      live
 //            (--refine-tag: the precision of the refinement engines alone, e.g. fp32)
@@ -11,7 +11,7 @@
 //            [--prior-mm X]                        no position stage: the only position is the true one moved by X mm
 //            [--center-shift-mm X]                 the positions of the position stage moved by X mm
 //            [--extra-mm X]                        the true position moved by X mm as a further position (as --extra-ms live)
-// Live options (flow/README.md, "Engine checks and speed variants"):
+// Live options (docs/flow/README.md, "Engine checks and speed variants"):
 //   --extra-ms T    (default 1500; 0: off) while the tracker's last accepted pose is younger than T ms, its position is a
 //                   further position of every proposal whose position stage gives two or more positions without one
 //                   within 30 mm of it (with four, it replaces the weakest). Costs no time.
@@ -33,7 +33,7 @@
 //   4. pose stage (engines stage2e, refine, score): per position 32 start orientations; flow, point-to-plane steps (3 in the deployed engines),
 //      verifier. The three engines share their buffers on the device. With a single position (a scene with nothing
 //      but the object) the engines stage2e1, refine1, score1 for 32 hypotheses run instead, if DIR has them
-//      (flow/export/jetson_deploy.sh); the result is the same, the 96 copies are not computed.
+//      (flow/deploy/build_engines.sh); the result is the same, the 96 copies are not computed.
 //   5. hypotheses with a score of at least 0.85, grouped (15 mm, 15 degrees), the best of each group, highest first
 // Scenes file: the same for every scene of the file (format: tracker/src/apps/trk_hint_eval.cpp), written as a
 // hints file for trk_hint_eval, with the times per scene in <out>.times.csv.
