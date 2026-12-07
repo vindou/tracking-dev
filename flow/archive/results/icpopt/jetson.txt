@@ -1,0 +1,62 @@
+us/ICP: time in the ICP call; iter, passes, search: iterations, correspondence passes and nearest-neighbour searches per call; kept%: share of the queries answered without a search (cache); solve ms: median of the solver stage of a cycle
+
+hint trials (the cycle that tries the hypotheses of a scene; solve ms over the cycles accepted from a hypothesis)
+  variant                      us/ICP          iter passes  search kept%   solve ms   correct/wrong/none   against before_kdtree
+  before_kdtree                                                                1.594    702 / 23 /  75      identical
+  kdtree                       2238.4  1.00x  14.19  17.18    4295   0.0      1.630    702 / 23 /  75      identical
+  kdtree+reuse                 2038.0  1.10x  14.19  17.18    3795   0.0      1.433    702 / 23 /  75      identical
+  kdtree+cache                 2102.4  1.06x  14.19  17.18    3608  16.0      1.503    702 / 23 /  75      identical
+  kdtree+lowlevel              2182.2  1.03x  14.19  17.18    4295   0.0      1.589    702 / 23 /  75      identical
+  kdtree+index                 2218.6  1.01x  14.19  17.18    4295   0.0      1.610    702 / 23 /  75      identical
+  kdtree+fastpath               781.8  2.86x   4.50   6.62    1405   0.0      0.631    701 / 28 /  71      verdict changed in 18, pose moved in 713 (largest 1.1e+00)
+  kdtree+anderson              2360.1  0.95x  13.83  17.84    4459   0.0      1.638    698 / 24 /  78      verdict changed in 7, pose moved in 411 (largest 7.2e-02)
+  bounded                      1556.0  1.44x  14.19  17.18    4295   0.0      1.220    702 / 23 /  75      identical
+  bounded+cache                1649.3  1.36x  14.19  17.18    3608  16.0      1.318    702 / 23 /  75      identical
+  before_table_exact                                                           1.031    702 / 23 /  75      identical
+  table                         859.7  2.60x  14.19  17.18    4295   0.0      0.830    702 / 23 /  75      identical
+  table+reuse                   801.9  2.79x  14.19  17.18    3795   0.0      0.769    702 / 23 /  75      identical
+  table+cache                  1216.3  1.84x  14.19  17.18    2918  32.1      0.933    702 / 23 /  75      identical
+  table+lowlevel                792.4  2.82x  14.19  17.18    4295   0.0      0.786    702 / 23 /  75      identical
+  table+index                   850.7  2.63x  14.19  17.18    4295   0.0      0.819    702 / 23 /  75      identical
+  table+fastpath                348.2  6.43x   4.50   6.62    1405   0.0      0.395    701 / 28 /  71      verdict changed in 18, pose moved in 713 (largest 1.1e+00)
+  table+anderson                929.1  2.41x  13.83  17.84    4459   0.0      0.849    698 / 24 /  78      verdict changed in 7, pose moved in 411 (largest 7.2e-02)
+  table+exact_options           745.7  3.00x  14.19  17.18    3795   0.0      0.739    702 / 23 /  75      identical
+  table+all                     326.2  6.86x   4.50   6.62    1375   0.0      0.387    701 / 28 /  71      verdict changed in 18, pose moved in 713 (largest 1.1e+00)
+
+hint trials in rank order, and on 4 threads (us/ICP is per call on its own thread)
+  variant                      us/ICP          iter passes  search kept%   solve ms   correct/wrong/none   against first
+  first                         739.6  1.00x  11.58  14.58    3645   0.0      0.739    710 / 15 /  75      identical
+  first+threads4                850.6  0.87x  14.19  17.18    4295   0.0      0.798    710 / 15 /  75      identical
+  first+threads4+earlystop      686.9  1.08x  11.00  13.77    3441   0.0      0.753    710 / 15 /  75      identical
+  threads4                      854.5  0.87x  14.19  17.18    4295   0.0      0.807    702 / 23 /  75      verdict changed in 10, pose moved in 1 (largest 5.5e-01)
+
+one search round without time slicing (solve ms: the whole round)
+  variant                      us/ICP          iter passes  search kept%   solve ms   correct/wrong/none   against before_kdtree
+  before_kdtree                                                              258.985     29 /  4 /  17      identical
+  kdtree                       3706.9  1.00x  16.87  18.92    4730   0.0    264.194     29 /  4 /  17      identical
+  kdtree+index                 3708.9  1.00x  16.87  18.92    4730   0.0    264.318     29 /  4 /  17      identical
+  kdtree+reuse                 3563.6  1.04x  16.87  18.92    4467   0.0    254.023     29 /  4 /  17      identical
+  kdtree+cache                 3689.5  1.00x  16.87  18.92    4629   2.1    265.051     29 /  4 /  17      identical
+  kdtree+lowlevel              3649.0  1.02x  16.87  18.92    4730   0.0    260.075     29 /  4 /  17      identical
+  before_table_exact                                                         208.844     29 /  4 /  17      identical
+  table                         858.6  4.32x  16.87  18.92    4730   0.0     69.709     29 /  4 /  17      identical
+  table+index                   852.7  4.35x  16.87  18.92    4730   0.0     69.715     29 /  4 /  17      identical
+  table+exact_options           756.8  4.90x  16.87  18.92    4467   0.0     62.317     29 /  4 /  17      identical
+
+track state on synthetic sequences: the ICP of every cycle
+  variant                      us/ICP          iter passes  search kept%   solve ms median / 99 %   valid / cycles, not in track   error mm, deg (median / 99 %)
+  kdtree                        922.7  1.00x   3.77   6.77    2370   0.0     0.943 /  1.157        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  kdtree+reuse                  711.2  1.30x   3.77   6.77    1670   0.0     0.734 /  0.929        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  kdtree+cache                  627.4  1.47x   3.77   6.77    1123  52.6     0.624 /  0.882        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  kdtree+lowlevel               892.7  1.03x   3.77   6.77    2370   0.0     0.912 /  1.107        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  kdtree+schedule               431.5  2.14x   1.74   3.74     960   0.0     0.461 /  0.794        2152 / 2160,   4          0.193 / 0.562, 0.238 / 0.591
+  kdtree+anderson               919.7  1.00x   3.77   6.78    2372   0.0     0.943 /  1.141        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table                         448.2  2.06x   3.77   6.77    2370   0.0     0.451 /  0.612        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+reuse                   385.6  2.39x   3.77   6.77    1670   0.0     0.389 /  0.551        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+cache                   395.1  2.34x   3.77   6.77     641  72.9     0.391 /  0.665        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+lowlevel                427.8  2.16x   3.77   6.77    2370   0.0     0.430 /  0.589        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+schedule                271.1  3.40x   1.74   3.74     960   0.0     0.278 /  0.518        2152 / 2160,   4          0.193 / 0.562, 0.238 / 0.591
+  table+exact_options           362.1  2.55x   3.77   6.77    1670   0.0     0.365 /  0.533        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+all                     260.1  3.55x   1.74   3.74     960   0.0     0.266 /  0.487        2152 / 2160,   4          0.193 / 0.562, 0.238 / 0.591
+
+exact table: 3.2 MB, cells of 2.66 mm, 3.3 points per list, 0.03 % of the cells answered by the tree

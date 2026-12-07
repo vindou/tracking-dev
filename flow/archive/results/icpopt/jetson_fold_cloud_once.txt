@@ -1,0 +1,20 @@
+32 scenes, 848 x 480, fastest of 15 rounds; ns per point
+image     rect       points   valid   step |   plain reciprocal  folded |  rec x fold x |  diff rec diff fold
+rendered  track         653   16.9%    3.9 |  16.153     16.262  12.336 |   0.99   1.31 |   1.1e-16   2.2e-16
+CLOUD image=rendered rect=track points_per_pair=653 valid_share=0.1688 ns_per_point_plain=16.1531 ns_per_point_reciprocal=16.2617 ns_per_point_folded=12.3359 us_per_pair_plain=10.554 us_per_pair_folded=8.060 max_diff_reciprocal_m=1.110e-16 max_diff_folded_m=2.220e-16
+rendered  search        643    1.3%    4.0 | 182.650    179.646 189.040 |   1.02   0.97 |   1.1e-16   2.2e-16
+CLOUD image=rendered rect=search points_per_pair=643 valid_share=0.0126 ns_per_point_plain=182.6499 ns_per_point_reciprocal=179.6463 ns_per_point_folded=189.0400 us_per_pair_plain=117.364 us_per_pair_folded=121.470 max_diff_reciprocal_m=1.110e-16 max_diff_folded_m=2.220e-16
+rendered  all         10279    1.3%    1.0 |  62.848     58.289  95.591 |   1.08   0.66 |   1.1e-16   2.2e-16
+CLOUD image=rendered rect=all points_per_pair=10279 valid_share=0.0126 ns_per_point_plain=62.8477 ns_per_point_reciprocal=58.2889 ns_per_point_folded=95.5905 us_per_pair_plain=645.986 us_per_pair_folded=982.536 max_diff_reciprocal_m=1.110e-16 max_diff_folded_m=2.220e-16
+plane     track        3247   83.9%    3.9 |  10.349     10.234   5.607 |   1.01   1.85 |   5.6e-17   1.1e-16
+CLOUD image=plane rect=track points_per_pair=3247 valid_share=0.8390 ns_per_point_plain=10.3494 ns_per_point_reciprocal=10.2339 ns_per_point_folded=5.6070 us_per_pair_plain=33.608 us_per_pair_folded=18.208 max_diff_reciprocal_m=5.551e-17 max_diff_folded_m=1.110e-16
+plane     search      34878   68.5%    4.0 |  12.328     11.498   6.297 |   1.07   1.96 |   5.6e-17   1.1e-16
+CLOUD image=plane rect=search points_per_pair=34878 valid_share=0.6855 ns_per_point_plain=12.3281 ns_per_point_reciprocal=11.4977 ns_per_point_folded=6.2969 us_per_pair_plain=429.977 us_per_pair_folded=219.622 max_diff_reciprocal_m=5.551e-17 max_diff_folded_m=1.110e-16
+plane     all        555556   68.2%    1.0 |  10.868     10.849   4.467 |   1.00   2.43 |   5.6e-17   1.1e-16
+CLOUD image=plane rect=all points_per_pair=555556 valid_share=0.6824 ns_per_point_plain=10.8678 ns_per_point_reciprocal=10.8493 ns_per_point_folded=4.4673 us_per_pair_plain=6037.683 us_per_pair_folded=2481.858 max_diff_reciprocal_m=5.551e-17 max_diff_folded_m=1.110e-16
+dense     track        3869  100.0%    3.9 |   9.994      9.687   5.040 |   1.03   1.98 |   1.1e-16   2.2e-16
+CLOUD image=dense rect=track points_per_pair=3869 valid_share=0.9996 ns_per_point_plain=9.9940 ns_per_point_reciprocal=9.6870 ns_per_point_folded=5.0402 us_per_pair_plain=38.666 us_per_pair_folded=19.500 max_diff_reciprocal_m=1.110e-16 max_diff_folded_m=2.220e-16
+dense     search      50880  100.0%    4.0 |  10.919     10.098   4.923 |   1.08   2.22 |   1.1e-16   2.2e-16
+CLOUD image=dense rect=search points_per_pair=50880 valid_share=1.0000 ns_per_point_plain=10.9189 ns_per_point_reciprocal=10.0985 ns_per_point_folded=4.9235 us_per_pair_plain=555.552 us_per_pair_folded=250.506 max_diff_reciprocal_m=1.110e-16 max_diff_folded_m=2.220e-16
+dense     all        814080  100.0%    1.0 |  10.194     10.180   3.670 |   1.00   2.78 |   1.1e-16   2.2e-16
+CLOUD image=dense rect=all points_per_pair=814080 valid_share=1.0000 ns_per_point_plain=10.1941 ns_per_point_reciprocal=10.1805 ns_per_point_folded=3.6701 us_per_pair_plain=8298.849 us_per_pair_folded=2987.752 max_diff_reciprocal_m=1.110e-16 max_diff_folded_m=2.220e-16

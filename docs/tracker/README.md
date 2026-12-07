@@ -42,7 +42,7 @@ open3d.
 
 | Program | Where | Purpose |
 |---|---|---|
-| `tools/make_model.py` (T1) | Mac | STEP -> `models/test_object.stl` + `.model` (3000 points with face normals); `--rig` -> `models/rig.stl` |
+| `model_tools/make_model.py` (T1, repository root) | Mac | STEP or mesh -> `models/<name>.stl` + `.model` (3000 points with face normals); `--rig` -> `models/rig.stl` (`docs/model_tools/README.md`) |
 | `tools/icp_reference.py` | Mac | Open3D reference results for the ICP port test (`tests/data/icp_ref.bin`) |
 | `trk_tracker` | Jetson | the tracker (pair buffer -> pose and cloud buffers) |
 | `trk_bridge` | Jetson | telemetry bridge (pose and cloud buffers -> TCP) |
@@ -55,6 +55,7 @@ open3d.
 | `trk_scenes` | Jetson | test source: scenes of a scenes file in the pair buffer, one after another (live test of the hint path, `../flow/evaluation/live_test.sh`) |
 | `libtrk_flowio` | both | shared library, C interface of the tracker side for the inference process `../flow/deploy/trk_flow` (`src/flowio/flowio.h`) |
 | `trk_hint_eval` | both | acquisition on independent static scenes, classical search with and without pose hypotheses of the flow module (`../flow`) |
+| `trk_track_bench` | both | the ICP of the track state on synthetic sequences (benchmark, DESIGN.md section 15) |
 | `trk_offline` | both | tracker core on a pair file -> pose CSV (offline reference, analysis) |
 | `trk_posedump` | Jetson | pose buffer -> CSV |
 | `trk_clouddump`, `trk_workvolume` | both | point cloud of one pair -> CSV; work volume from the camera geometry |
@@ -73,7 +74,7 @@ Mac: `uv run python viewer/viewer.py --host 192.168.55.1` and open http://localh
 
 Manual steps are marked **(manual)**.
 
-1. Build on the Jetson (above). Make the models on the Mac once: `uv run python tracker/tools/make_model.py` and
+1. Build on the Jetson (above). Make the models on the Mac once: `uv run python model_tools/make_model.py` and
    `... make_model.py --rig assets/test_rig_main_assem.step`, then `tracker/tools/sync_to_jetson.sh`.
 2. Start the capture program on the Jetson: `~/capture/build/d435_capture --config ~/capture/capture.conf &`.
 3. **Camera identification (manual, once per rig set-up).** `build/trk_camid --config config/tracker.json --write`.
@@ -107,7 +108,13 @@ gains); `states` (lost and search thresholds, search time limit 8 ms per cycle, 
 192.168.55.1, port 9870, queue bytes); `cloud_rate_hz` (30; the task's value is 15, see DEVIATIONS 36); `status_interval_s` (10).
 Optional, with the defaults that keep the behaviour as it was: `hints` (`buffer` "/trk_hints", `max_age_ms` 400,
 `threads` 1); `icp.correspondence_search` ("kdtree"; "bounded", "table_exact", "table": DESIGN.md section 14),
-`icp.table_cell_m` (0.002). `config/bench_noslice.json` is the same file with the search time limit removed (benchmarks).
+`icp.table_cell_m` (0: the spacing of the model's points); the options of DESIGN.md section 15, all off:
+`icp.reuse_between_stages`, `icp.correspondence_cache`, `icp.low_level`, `icp.simd`, `icp.list_coordinates`,
+`icp.gather`, `icp.sort_points`, `icp.anderson`, `icp.schedule` ("full";
+"by_state"), `hints.fast_path`, `hints.accept` ("best"; "first"), `hints.early_stop`, `cloud.scene_index`,
+`cloud.fold_backprojection`.
+What each is worth and which to turn on: [ICP_OPTIMISATION.md](ICP_OPTIMISATION.md).
+`config/bench_noslice.json` is the same file with the search time limit removed (benchmarks).
 
 ## Shared-memory rings (pose and cloud buffers)
 

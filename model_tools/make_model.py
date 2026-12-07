@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""T1: convert a STEP solid into the tracker's model files (Mac; trimesh + cascadio, numpy).
+"""T1: convert a STEP solid or a mesh into the tracker's model files (Mac; trimesh + cascadio, numpy).
 
-    make_model.py [--step assets/test_object.step] [--out models] [--points 3000] [--seed 1]
+    make_model.py [SOURCE=assets/test_object.step] [--out models] [--name NAME] [--points 3000] [--seed 1]
+                  [--units m|mm]
     make_model.py --rig assets/test_rig_main_assem.step [--out models]
+
+SOURCE is a STEP file (meters from the loader) or a mesh file (STL, OBJ, PLY; --units says what its numbers are).
+NAME defaults to the file name of SOURCE.
 
 Object mode writes
   <out>/<name>.stl         binary STL in meters, object frame of the STEP file, vertices joined
   <out>/<name>.model       surface points with the normal of the face of each point (format below)
   <out>/<name>.model.json  the check values of the conversion
 Rig mode writes <out>/rig.stl (display only).
+Exit status 1 if the surface is not closed with the normals pointing out (the tracker's visibility test and
+make_sdf.py need that). The signed distance field of the same object: make_sdf.py.
 
 .model format (little-endian, fixed size header, version field):
   offset 0   char[8]  magic "TRKMODEL"
@@ -26,12 +32,7 @@ import sys
 import numpy as np
 import trimesh
 
-
-def load_mesh(path):
-    s = trimesh.load(path)   # STEP via cascadio; the loader gives meters
-    m = s.to_geometry() if isinstance(s, trimesh.Scene) else s
-    m.merge_vertices()
-    return m
+import mesh
 
 
 def even_samples(m, n, seed):
@@ -58,36 +59,21 @@ def write_model(path, pts, nrm, bmin, bmax):
 
 
 def object_mode(a):
-    m = load_mesh(a.step)
-    name = os.path.splitext(os.path.basename(a.step))[0]
+    m = mesh.orient(mesh.load(a.source, a.units))
+    name = a.name or mesh.name_of(a.source)
     os.makedirs(a.out, exist_ok=True)
-    if not m.is_winding_consistent or m.volume < 0:
-        m.fix_normals()
-    checks = {
-        "source": os.path.basename(a.step),
-        "triangles": int(len(m.faces)),
-        "vertices": int(len(m.vertices)),
-        "closed_surface": bool(m.is_watertight),
-        "winding_consistent": bool(m.is_winding_consistent),
-        "size_mm": [round(float(v) * 1000, 3) for v in m.extents],
-        "bounds_m": m.bounds.tolist(),
-        "volume_m3": float(m.volume),
-        "area_m2": float(m.area),
-    }
+    checks = mesh.checks(m, a.source)
     pts, fid = even_samples(m, a.points, a.seed)
     nrm = m.face_normals[fid]
     checks["model_points"] = int(len(pts))
     m.export(os.path.join(a.out, name + ".stl"))
     write_model(os.path.join(a.out, name + ".model"), pts, nrm, m.bounds[0], m.bounds[1])
-    # check: normals point out of the solid (closed, consistent winding and positive volume)
-    checks["normals_point_out"] = bool(m.is_watertight and m.is_winding_consistent and m.volume > 0)
+    checks["normals_point_out"] = mesh.is_solid(m)
     with open(os.path.join(a.out, name + ".model.json"), "w") as f:
         json.dump(checks, f, indent=1)
     print(json.dumps(checks, indent=1))
-    ok = (checks["triangles"] == 74 and checks["closed_surface"] and
-          np.allclose(sorted(checks["size_mm"]), sorted([102.5, 92.5, 67.84]), atol=0.01))
-    print("check values (74 triangles, closed, 102.5 x 92.5 x 67.84 mm):", "OK" if ok else "MISMATCH")
-    return 0 if ok else 1
+    print("check (closed surface, normals point out):", "OK" if checks["normals_point_out"] else "FAILED")
+    return 0 if checks["normals_point_out"] else 1
 
 
 def rig_mode(a):
@@ -106,7 +92,9 @@ def rig_mode(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--step", default="assets/test_object.step")
+    ap.add_argument("source", nargs="?", default="assets/test_object.step")
+    ap.add_argument("--name")
+    ap.add_argument("--units", choices=["m", "mm"], default="m")
     ap.add_argument("--rig")
     ap.add_argument("--out", default="models")
     ap.add_argument("--points", type=int, default=3000)

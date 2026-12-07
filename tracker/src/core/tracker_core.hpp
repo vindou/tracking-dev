@@ -3,6 +3,7 @@
 // synthetic tests. Stage 1 (pair reader) is outside: the caller reads the crop rows given by crops().
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -60,6 +61,11 @@ public:
     const Model& model() const { return model_; }
     const TrackerConfig& config() const { return cfg_; }
     static int64_t capture_mono_ns(const cap::PairRecord& rec, int cam);   // time conversion (DESIGN.md 4)
+    // Benchmarks: the counters of the ICP kernel over all workspaces since init() or the last reset; the table.
+    enum IcpKind { kIcpTrack = 0, kIcpSearch = 1, kIcpHint = 2 };   // track / lost state, search grid, hint trials
+    open3d::pipelines::registration::ICPStats icp_stats(int kind) const;
+    void reset_icp_stats();
+    const open3d::geometry::ClosestTable& table() const { return table_; }
 
     // Diagnostics (tests): search candidates of the last completed coarse stage, visibility of a pose (current images).
     struct Candidate { Mat4 T_obj_rig; double fitness, rmse, violation; int center; };
@@ -79,7 +85,15 @@ private:
     bool try_hints(PoseRecord& pose);
     bool try_hints_parallel(PoseRecord& pose);
     void hint_job(int i, int worker);
-    int select_near_into(const Vec3& c, double radius, int max_points, Eigen::Vector3d* out) const;
+    int select_near_into(const Vec3& c, double radius, int max_points, Eigen::Vector3d* out, int* tmp) const;
+    // ICP with the options of the configuration; adaptive: start at the last stage with enough points in range.
+    open3d::pipelines::registration::RegistrationResultPrealloc icp(
+            open3d::pipelines::registration::ICPWorkspace& ws, const Eigen::Vector3d* pts, int n, const double* distances,
+            int nd, const Mat4& init, const open3d::pipelines::registration::ICPConvergenceCriteria& crit, bool adaptive, int kind) const;
+    // cloud.scene_index: the filtered points sorted by cell of the 4 cm grid (built at most once per cycle)
+    void build_scene_index();
+    int gather_box(const Vec3& lo, const Vec3& hi, int* out) const;          // indices of the points in the cells touching the box
+    int gather_near(const Vec3& c, double radius, int* out) const;           // indices of the points within radius, ascending
     void evaluate_into(const open3d::pipelines::registration::RegistrationResultPrealloc& r, const Mat4* pred, PoseRecord& pose,
                        bool check_jump, int ns, Mat4& T_out) const;
     void fill_cloud(CloudRecord& cloud, const PoseRecord& pose);
@@ -108,6 +122,11 @@ private:
     std::vector<Eigen::Vector3d> spts_;     // given to the solver
     std::vector<uint8_t> scam_;
     std::vector<int> sidx_;                 // index in fpts_ of each solver point
+    std::vector<uint64_t> skeys_;           // icp.sort_points: the order along the curve and the copies it is applied from
+    std::vector<Eigen::Vector3d> spts2_;
+    std::vector<uint8_t> scam2_;
+    std::vector<int> sidx2_;
+    void sort_solver_points();
     std::vector<uint8_t> fflag_;            // per filtered point: cloud flag
     std::vector<Candidate> cand_;
     int npts_ = 0, nf_ = 0, ns_ = 0;
@@ -132,6 +151,12 @@ private:
     int gx_ = 0, gy_ = 0, gz_ = 0;
     std::vector<uint16_t> gcount_;
     std::vector<int32_t> glabel_, gqueue_;
+    std::vector<int32_t> gstart_, gidx_, gsum_, gtmp_;   // scene index: first point of each cell, points by cell, 27-cell sums, scratch
+    bool index_valid_ = false;
+    // Building the index costs about as much as five selections by a scan, so the hint trials use it from this many
+    // hints on (speed only; the selected points are the same either way).
+    static constexpr int kIndexMinHints = 6;
+    std::atomic<int> hint_stop_{0x7fffffff};             // hints.early_stop: lowest index of a passing hint of this cycle
     Eigen::Vector3d search_center_ = Eigen::Vector3d::Zero();
     open3d::pipelines::registration::RegistrationResultPrealloc best_;   // best refined candidate of the round
     bool have_best_ = false;
@@ -147,6 +172,9 @@ private:
     struct HintWorker {
         open3d::pipelines::registration::ICPWorkspace ws;
         std::vector<Eigen::Vector3d> pts;
+        std::vector<int> tmp;
+        std::vector<uint64_t> keys;         // icp.sort_points
+        std::vector<Eigen::Vector3d> pts2;
     };
     struct HintResult {
         open3d::pipelines::registration::RegistrationResultPrealloc r;

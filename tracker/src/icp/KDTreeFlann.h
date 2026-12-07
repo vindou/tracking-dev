@@ -51,6 +51,15 @@ public:
     /// points at exactly the same distance the seed is kept.
     int SearchBounded1(const Eigen::Vector3d &query, double radius, int seed, int &index, double &distance2) const;
 
+    /// Tracker optimization (correspondence cache of RegistrationPrealloc): the two closest points without a radius.
+    /// index / distance2: the closest point, as SearchHybrid1 finds it; second2: the squared distance of the second
+    /// closest (1e300 with a single point). Returns the number of points found (0, 1 or 2).
+    int SearchNearest2(const Eigen::Vector3d &query, int &index, double &distance2, double &second2) const;
+
+    /// The squared distance from query to point index, with the arithmetic of the searches above (the values compare
+    /// exactly with theirs).
+    double Distance2(const Eigen::Vector3d &query, int index) const;
+
 protected:
     bool SetRawData(const Eigen::Map<const Eigen::MatrixXd> &data);
 
