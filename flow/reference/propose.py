@@ -1,6 +1,6 @@
 """Pose hypotheses for a depth pair from the flow (flow/core/model.py) and the verifier (flow/core/verifier.py).
 
-    python -m flow.inference.propose --eval flow/data/eval [--no-verifier] [--min-score 0.85]
+    python -m flow.reference.propose --eval flow/data/eval [--no-verifier] [--min-score 0.85]
 writes <eval>/hints.bin for tracker/build-mac/trk_hint_eval and <eval>/flow.npz (diagnostics against the truth).
 
 The source of the flow is centred on the true pose, which is not known here, so the starts are not source samples:

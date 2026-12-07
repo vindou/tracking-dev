@@ -13,7 +13,7 @@ These four are the model as it is written, with 4 Runge-Kutta steps. The same ca
 and stage2e (8 Euler steps) with the network rearranged for TensorRT (FastNet; same weights, same outputs; stage1f /
 stage2f: the rearranged network with Runge-Kutta, stage2e1: one position); flow/evaluation/trt_eval.py runs the evaluation set
 through them on the Jetson.
-The deployed graphs are those of --deploy (deploy(): the solver steps of flow.inference.propose, the verifier rearranged, graphs
+The deployed graphs are those of --deploy (deploy(): the solver steps of flow.reference.propose, the verifier rearranged, graphs
 for one position), exported with --act tanh_gelu and run in float16 by flow/deploy/trk_flow.cpp.
 For every scene of --scenes, <out>/s<scene>/ holds the inputs of each graph as raw float32 files and the outputs of
 the PyTorch code (ref_*.bin); flow/jetson_time.sh runs the graphs on them and flow.export.graphs --check compares."""
@@ -28,7 +28,7 @@ import torch.nn as nn
 
 from ..core import geom, model, rig as rigmod, verifier as V
 from ..datagen.make_data import load_eval
-from ..inference import propose
+from ..reference import propose
 
 K1, CENTERS, ORIENT = 32, 4, 32
 DEPLOYED = "convfoldgridpool"       # the arrangement of FastNet of the deployed graphs (stage1e, stage2e), run in float16
@@ -223,7 +223,7 @@ def idea_parts(out, ver, table, t):
 
 @torch.no_grad()
 def deploy(out, net, ver, table, t, pose_steps=None, stage1_steps=None, refine_steps=propose.REFINE_STEPS):
-    """The graphs of the inference process (flow/deploy/trk_flow.cpp), with the solver steps of flow.inference.propose:
+    """The graphs of the inference process (flow/deploy/trk_flow.cpp), with the solver steps of flow.reference.propose:
       stage1e          position stage, 32 seeds          stage2e / stage2e1    pose stage, 4 positions / 1 position
       refine / refine1  refinement, 128 / 32 hypotheses   score / score1        verifier (FastVerifier), 128 / 32
     Each is compared here with the model as it is written, on the tensors of one scene."""
@@ -304,7 +304,7 @@ def fast_stages(out, net, table, scenes, kw):
 
 @torch.no_grad()
 def scene_tensors(net, ver, table, rig, depth, seed):
-    """The tensors of flow.inference.propose.propose on one scene (CPU), per graph: inputs and outputs."""
+    """The tensors of flow.reference.propose.propose on one scene (CPU), per graph: inputs and outputs."""
     dev = torch.device("cpu")
     rng = np.random.default_rng(seed)
     g = torch.Generator(device=dev).manual_seed(seed)
@@ -462,8 +462,8 @@ def main():
     ap.add_argument("--fast-stages", default="", help="export whole stages with this arrangement of FastNet (a key of FAST) instead")
     ap.add_argument("--ideas", action="store_true", help="export the verifier rearranged and the one-position graphs for timing instead")
     ap.add_argument("--deploy", action="store_true", help="export the graphs of the inference process (deploy()) instead; see flow/export/jetson_deploy.sh")
-    ap.add_argument("--pose-steps", type=int, default=0, help="--deploy: Euler steps of the pose stage (0: the default of flow.inference.propose)")
-    ap.add_argument("--stage1-steps", type=int, default=0, help="--deploy: Euler steps of the position stage (0: the default of flow.inference.propose)")
+    ap.add_argument("--pose-steps", type=int, default=0, help="--deploy: Euler steps of the pose stage (0: the default of flow.reference.propose)")
+    ap.add_argument("--stage1-steps", type=int, default=0, help="--deploy: Euler steps of the position stage (0: the default of flow.reference.propose)")
     ap.add_argument("--refine-steps", type=int, default=propose.REFINE_STEPS, help="--deploy: point-to-plane steps of the refinement")
     ap.add_argument("--model", default=propose.MODEL)
     ap.add_argument("--act", default="", choices=["", "tanh_gelu"], help="replace the activation of the flow network (model.set_activation)")

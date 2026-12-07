@@ -10,7 +10,7 @@ manifolds: Chen and Lipman, arXiv 2302.03660), that moves pose hypotheses toward
   time       t = 0 is the data (the true pose with a small noise: DEQ_ROT, DEQ_POS), t = T_END the source.
   source     centred on the TRUE pose: rotation R_true exp(eta), eta ~ N(0, SIGMA_ROT^2), position
              N(p_true, (SIGMA_POS POS_SCALE)^2). It cannot be sampled at inference (the truth is not known), so the
-             inference starts from a set of orientations at candidate positions (flow/inference/propose.py). A source that does
+             inference starts from a set of orientations at candidate positions (flow/reference/propose.py). A source that does
              not use the truth (uniform rotation, Gaussian around the seed) did not train.
   training   regression of f on the constant velocity of the geodesic from a data pose to a source sample (fm_pair).
   solver     Runge-Kutta-Munthe-Kaas: classical RK4 in the rotation vector u of q_n exp(u) (with the terms of the

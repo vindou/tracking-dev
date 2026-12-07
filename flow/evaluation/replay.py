@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from ..core import geom, model, rig as rigmod, verifier as V
-from ..inference import propose
+from ..reference import propose
 
 K1, NP, CENTERS, ORIENT = 32, 512, 4, 32
 K2 = CENTERS * ORIENT
@@ -104,7 +104,7 @@ def main():
         flips += int(((st >= propose.MIN_SCORE) != (se >= propose.MIN_SCORE)).sum())
         flips_only += int(((so >= propose.MIN_SCORE) != (se >= propose.MIN_SCORE)).sum())
         hyp += K
-        # the hints of PyTorch's outputs (flow.inference.propose)
+        # the hints of PyTorch's outputs (flow.reference.propose)
         q, p, score = qr.cpu().numpy().astype(np.float64), pr.cpu().numpy().astype(np.float64) + cen[rep.cpu().numpy()], st.cpu().numpy()
         R = geom.qmat(torch.from_numpy(q)).numpy()
         T = np.tile(np.eye(4), (K, 1, 1))

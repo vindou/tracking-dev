@@ -9,7 +9,7 @@ import csv
 import numpy as np
 
 from ..datagen.scene import CATEGORIES
-from ..inference import propose
+from ..reference import propose
 
 
 def quat_R(q):

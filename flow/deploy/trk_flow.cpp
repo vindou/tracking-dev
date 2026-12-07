@@ -25,7 +25,7 @@
 //
 // Live: while the tracker is in search state (newest pose record; --always: regardless of the tracker), take the
 // newest pair, compute the hypotheses and publish up to 16, best first, with the capture time of the pair. The
-// computation is flow/inference/propose.py with the deployed settings:
+// computation is flow/reference/propose.py with the deployed settings:
 //   1. cloud: every 2nd pixel of both images, rig frame, inside the work volume (tracker library, flowio.h)
 //   2. seeds: farthest-point selection of 32 among the centres of the occupied 3 cm cells (cells with >= 4 points)
 //   3. position stage (engine stage1e): per seed 512 random points within 0.16 m and a random start rotation; the

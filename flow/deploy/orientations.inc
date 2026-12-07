@@ -1,4 +1,4 @@
-// The 32 start orientations of the pose stage (flow.inference.propose.orientations(32)), quaternions w, x, y, z.
+// The 32 start orientations of the pose stage (flow.reference.propose.orientations(32)), quaternions w, x, y, z.
 {-0.493977875f, -0.815785517f, -0.152987079f, 0.258988036f},
 {0.0091233908f, 0.0767194474f, 0.722873525f, 0.686647476f},
 {0.413252276f, 0.0480230165f, -0.640145477f, 0.645856109f},

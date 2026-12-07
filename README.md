@@ -6,7 +6,7 @@ Pose tracking of one known object with two Intel RealSense D435i on a Jetson Ori
 |---|---|---|
 | `capture/` | camera capture process: synchronised depth pairs into a shared buffer | `capture/README.md` |
 | `tracker/` | the tracker (C++): search, ICP, fit check, filter, logs, tools | `tracker/README.md` |
-| `flow/` | learned pose proposals for the tracker in search state. Split by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `inference/`, `export/` (checkpoint to TensorRT engines), `deploy/` (the process on the Jetson), `evaluation/` | `flow/README.md` |
+| `flow/` | learned pose proposals for the tracker in search state. Split by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `reference/` (the pipeline in PyTorch, for export and evaluation), `export/` (checkpoint to ONNX graphs and TensorRT engines), `deploy/` (inference on the Jetson: C++ with TensorRT), `evaluation/` | `flow/README.md` |
 | `viewer/` | live viewer and demo script | `viewer/DEMO.md` |
 | `models/`, `assets/` | the test object and rig: tracker models, CAD, camera transforms | |
 

@@ -2,7 +2,7 @@
 
     python -m flow.evaluation.evaluate [--eval flow/data/eval] [--propose-args "--device mps"]
 
-1. flow.inference.propose writes the hypotheses of every scene (hints.bin).
+1. flow.reference.propose writes the hypotheses of every scene (hints.bin).
 2. tracker/build-mac/trk_hint_eval runs the tracker core on every scene: classical search alone (baseline.csv, made
    once) and with the hypotheses (hints.csv). Same ICP, same fit check.
 3. A pose is counted correct if the tracker accepted it and it is within 10 mm and 10 degrees of the truth, wrong if
@@ -91,13 +91,13 @@ def markdown(table):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--eval", default="flow/data/eval")
-    ap.add_argument("--propose-args", default="", help="arguments for flow.inference.propose, e.g. '--no-verifier' or '--device mps'")
+    ap.add_argument("--propose-args", default="", help="arguments for flow.reference.propose, e.g. '--no-verifier' or '--device mps'")
     ap.add_argument("--skip-propose", action="store_true", help="use the hints.bin already in the folder (made on another machine)")
     a = ap.parse_args()
     ev = (ROOT / a.eval).resolve()
     tool = ROOT / "tracker/build-mac/trk_hint_eval"
     if not a.skip_propose:
-        subprocess.run([sys.executable, "-m", "flow.inference.propose", "--eval", str(ev)] + a.propose_args.split(), check=True, cwd=ROOT)
+        subprocess.run([sys.executable, "-m", "flow.reference.propose", "--eval", str(ev)] + a.propose_args.split(), check=True, cwd=ROOT)
     if not (ev / "baseline.csv").exists():
         subprocess.run([tool, "--scenes", ev / "scenes.bin", "--out", ev / "baseline.csv"], check=True, cwd=ROOT / "tracker")
     subprocess.run([tool, "--scenes", ev / "scenes.bin", "--hints", ev / "hints.bin", "--baseline", "0", "--out", ev / "hints.csv"],

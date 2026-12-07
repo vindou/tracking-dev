@@ -38,7 +38,7 @@ import viser
 
 from ..core import geom, model, rig as rigmod
 from ..datagen.scene import CATEGORIES
-from ..inference import propose
+from ..reference import propose
 from . import evaluate
 
 ROOT = Path(__file__).resolve().parents[2]

@@ -284,13 +284,15 @@ The folder is split by what the code is for. Each stage imports only `core/` and
 | `core/` | shared by every stage | `model.py` (constants, closest-point table and per-point features, `FlowNet`, the field, the solver, training pairs), `verifier.py` (refinement `icp`, `Verifier`), `rig.py` (cameras, work volume, cloud of a depth pair), `geom.py` (rotations) |
 | `datagen/` | data generation | `scene.py` (synthetic scenes: clutter, sensor model, rendering), `make_data.py` (training shards and evaluation sets; reader of evaluation sets) |
 | `training/` | training | `train.py` (flow matching of `FlowNet`, closest-point table), `train_verifier.py` (the verifier) |
-| `inference/` | inference in PyTorch | `propose.py` (depth pair -> hypotheses for the tracker; writes the hint file of an evaluation set) |
+| `reference/` | the pipeline in PyTorch | `propose.py` (depth pair -> hypotheses for the tracker): the definition of the pipeline that `export/` turns into graphs and that `evaluation/` and `training/` check models with on a workstation. Not what runs on the Jetson |
 | `export/` | from checkpoint to engines | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes), `jetson_deploy.sh` (builds and times the engines on the Jetson) |
-| `deploy/` | what runs on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++ with TensorRT), `build_jetson.sh`, `live.py` (the same process in Python with numpy, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
+| `deploy/` | inference on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++, runs the TensorRT engines in float16 and feeds the tracker's hint buffer), `build_jetson.sh`, `live.py` (the same process in Python with numpy and TensorRT, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
 | `evaluation/` | evaluation and demo | `evaluate.py`, `compare.py` (tracker runs and the table; paired comparison with the exact sign test), `remote_eval.sh` (proposals on the GPU machine, tracker runs on the Mac), `trt_eval.py` (the evaluation set through the engines), `replay.py` (PyTorch on the engine inputs written by `trk_flow --dump`), `live_test.sh`, `live_eval.py` (live test on the Jetson without cameras, and its table), `demo.py` (viser demo) |
 | `tests.py` | | checks of the mathematics |
 
-Nothing in `deploy/` imports torch or any other stage: the Jetson needs only that folder, the engines and the tracker.
+The deployed path is `training/` (checkpoint) -> `export/` (ONNX graphs, then TensorRT engines built on the Jetson) ->
+`deploy/` (`trk_flow` runs the engines). PyTorch is not on that path at run time: nothing in `deploy/` imports torch or
+any other stage, and the Jetson needs only that folder, the engines and the tracker.
 Generated files are not in git and not part of the code: `flow/data/` (scene sets, table) and `flow/runs/`
 (checkpoints, exports, logs).
 

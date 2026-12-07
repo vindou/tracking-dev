@@ -17,7 +17,7 @@ import torch
 from ..core import rig as rigmod
 from ..datagen.make_data import load_eval
 from ..export import graphs as export
-from ..inference import propose
+from ..reference import propose
 from . import evaluate
 
 ROOT = propose.ROOT

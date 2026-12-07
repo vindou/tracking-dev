@@ -9,13 +9,13 @@ the C interface tracker/src/flowio (libtrk_flowio.so, loaded with ctypes): confi
 pair of the capture pair buffer and its cloud, the state of the tracker, and the writer of the hint buffer.
 
 Live: while the tracker is in search state (newest pose record; --always: regardless of the tracker), take the newest
-pair, compute the hypotheses (numpy version of flow/inference/propose.py: seeds, point sets, position stage, grouping of the
+pair, compute the hypotheses (numpy version of flow/reference/propose.py: seeds, point sets, position stage, grouping of the
 end positions, pose stage with refinement and verifier, grouping) and publish up to 16 of them, best first, with the
 capture time of the pair (HintRecord, tracker/DESIGN.md section 13). The tracker tries them in its next search cycle
 if they are not too old. One line of statistics every 10 s.
 
 Scenes file: the same computation for every scene (format: tracker/src/apps/trk_hint_eval.cpp), written as a hints
-file for trk_hint_eval; this checks the numpy version against flow/inference/propose.py and times the preparation."""
+file for trk_hint_eval; this checks the numpy version against flow/reference/propose.py and times the preparation."""
 import argparse
 import ctypes
 import signal
@@ -101,7 +101,7 @@ class Tracker:
         self.L.fio_close(self.h)
 
 
-# ---------------- the proposal (numpy version of flow/inference/propose.py) ----------------
+# ---------------- the proposal (numpy version of flow/reference/propose.py) ----------------
 def qmat(q):
     w, x, y, z = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
     return np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
@@ -110,7 +110,7 @@ def qmat(q):
 
 
 def orientations(n):
-    """n rotations spread evenly over SO(3), as flow.inference.propose.orientations (same random numbers, same set)."""
+    """n rotations spread evenly over SO(3), as flow.reference.propose.orientations (same random numbers, same set)."""
     rng = np.random.default_rng(5)
     q = rng.normal(size=(4000, 4))
     q /= np.linalg.norm(q, axis=1, keepdims=True)
@@ -176,7 +176,7 @@ def point_sets(cloud, seeds, rng, rows):
 
 
 def group(q, p, res, tol_m=0.015, tol_deg=15.0):
-    """Groups hypotheses that agree (within tol of the group's best member); see flow.inference.propose.group."""
+    """Groups hypotheses that agree (within tol of the group's best member); see flow.reference.propose.group."""
     cosmin = np.cos(np.radians(tol_deg) / 2)
     groups, lead = [], []
     for i in np.argsort(res):
