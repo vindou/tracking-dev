@@ -1,4 +1,2 @@
 # Large binary files go through Git LFS (git lfs install, once per machine; git lfs pull fetches them).
 *.onnx filter=lfs diff=lfs merge=lfs -text
-flow/checkpoints/*.pt filter=lfs diff=lfs merge=lfs -text
-flow/checkpoints/*.npy filter=lfs diff=lfs merge=lfs -text

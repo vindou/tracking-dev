@@ -2,30 +2,30 @@
 
 Pose tracking of one known object with two Intel RealSense D435i on a Jetson Orin Nano.
 
-**This is the branch `dev`: everything in `main` plus the development side of the flow module.**
+**This is the branch `main`: what is needed to clone, build and deploy.** Data generation, training and evaluation of
+the learned proposals are on the branch `dev`.
 
 | folder | what | document |
 |---|---|---|
 | `capture/` | camera capture process: synchronised depth pairs into a shared buffer | `docs/capture/README.md` |
 | `tracker/` | the tracker (C++): search, ICP, fit check, filter, tools | `docs/tracker/README.md` |
 | `flow/deploy/` | learned pose proposals on the Jetson: `trk_flow` (C++, TensorRT) and the deployed ONNX graphs | `docs/flow/README.md` |
-| `flow/` (the rest) | development of the proposals, by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `reference/` (the pipeline in PyTorch), `export/` (checkpoint to ONNX), `evaluation/`, `checkpoints/` (released model, Git LFS) | `docs/flow/README.md` |
 | `viewer/` | live viewer and demo script (Mac) | `docs/viewer/DEMO.md` |
 | `models/`, `assets/` | the test object and rig: tracker models, CAD, camera transforms | |
 | `docs/` | design, test reports, deviations, machine log | |
 
 ## Setup
 
-### Python (Mac or Linux workstation)
+### Python (Mac, for the viewer and the model tools)
 
 Python is managed by [uv](https://docs.astral.sh/uv/); there is no hand-made virtual environment and no
 `requirements.txt`. The packages are listed in `pyproject.toml` and pinned in `uv.lock` (Python 3.12).
 
 ```
-git lfs install                                     # once per machine: checkpoints and ONNX graphs are in Git LFS
+git lfs install                                     # once per machine: the ONNX graphs are in Git LFS
 curl -LsSf https://astral.sh/uv/install.sh | sh     # once, if uv is not installed (or: brew install uv)
 uv sync                                             # installs Python 3.12 if needed and the pinned packages
-uv run python -m flow.tests                         # check: 8 tests pass
+uv run python viewer/viewer.py --help               # check
 ```
 
 Run everything from the repository root through `uv run`, which uses that environment without activating anything:
@@ -33,14 +33,12 @@ Run everything from the repository root through `uv run`, which uses that enviro
 ```
 uv run python viewer/viewer.py --host 192.168.55.1
 uv run python tracker/tools/make_model.py --step assets/test_object.step --out models
-uv run python -m flow.evaluation.demo
 ```
 
 - Add or change a package: `uv add NAME` (or edit `pyproject.toml`), then commit `pyproject.toml` and `uv.lock`.
 - uv keeps its environment in `.venv/` (ignored by git); delete the folder and run `uv sync` to rebuild it.
 - The Jetson does not use uv: `flow/deploy/live.py` and `flow/deploy/trt_run.py` run there with the system `python3` of JetPack
   (numpy and `tensorrt` only).
-- The GPU machines used for training have their own environment (`docs/MACHINE_CHANGES.md`).
 
 ### C++
 
@@ -94,8 +92,7 @@ cmake -S tracker -B tracker/build-mac -G Ninja && ninja -C tracker/build-mac
 (cd tracker && build-mac/trk_tests)                  # 26 tests
 ```
 
-`tracker/build-mac/trk_hint_eval` is the program `flow.evaluation.evaluate` runs, so the tracker build is needed before the
-evaluations of the flow module. The tracker build targets the processor it is built on; when the programs are
+The tracker build targets the processor it is built on; when the programs are
 built on one machine and run on another, add `-DTRK_TUNE=OFF`.
 
 ## Run on the Jetson
@@ -124,5 +121,7 @@ Changes made on the machines (Jetson, GPU machines): `docs/MACHINE_CHANGES.md`.
 | `archive/pre-cleanup` | with the earlier experiment scripts, animations and presentation figures |
 | `experiment/riemannian-beckmann-transport` | one-step pose-stage experiments; negative results, nothing from them is deployed |
 
-Generated data and logs are never in git (`flow/data/`, `flow/runs/`, `tracker/logs/`, `capture/test_logs/`,
-`viewer/demo_logs/`).
+Comments in the sources that name `flow/reference/`, `flow/export/` or `flow/evaluation/` refer to the branch `dev`.
+
+Generated data and logs are never in git (`tracker/logs/`, `capture/test_logs/`, `viewer/demo_logs/`; on `dev` also `flow/data/`,
+`flow/runs/`).

@@ -1,21 +1,15 @@
 [project]
 name = "tracking-dev"
 version = "0.1.0"
-description = "Pose tracking of one known object with two RealSense D435i: Python tools, viewer and the flow module"
+description = "Pose tracking of one known object with two RealSense D435i: viewer and model tools (deployment branch)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    # viewer, model tools (tracker/tools, viewer/)
+    # viewer and model tools (viewer/, tracker/tools). The Jetson does not use this environment.
     "numpy>=2.5",
     "trimesh>=5.2",
     "viser>=1.1",
     "cascadio>=0.1.1",      # STEP files for tracker/tools/make_model.py
-    "open3d>=0.20",
-    "pillow>=13",
-    # flow module (flow/)
-    "torch>=2.15",
-    "onnx>=1.23",
-    "onnxscript>=0.7",
-    "plotly>=7",
+    "open3d>=0.20",         # tracker/tools/icp_reference.py
 ]
 
 [tool.uv]

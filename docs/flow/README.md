@@ -1,13 +1,39 @@
 # flow: learned pose proposals for the tracker
 
 A network trained only on synthetic depth data proposes where the object is, a second small network rejects the
-proposals it does not believe, and the tracker's own ICP and fit check decide. This folder holds the one model that
-is meant to be deployed, its training, its evaluation through the tracker core, and a viser demo.
+proposals it does not believe, and the tracker's own ICP and fit check decide.
 
 Status: evaluated on synthetic scenes through the tracker core on the Mac, and live on the Jetson: an inference
-process (`live/trk_flow`, C++ with TensorRT) feeds the tracker's hint buffer while the tracker searches, tested with
-synthetic scenes played into the pair buffer (about 175 ms per depth pair). Not tested with the cameras or on real
-data (see "Not done").
+process (`flow/deploy/trk_flow`, C++ with TensorRT) feeds the tracker's hint buffer while the tracker searches, tested
+with synthetic scenes played into the pair buffer (about 175 ms per depth pair). Not tested with the cameras or on
+real data (see "Not done").
+
+**This is the branch `main`: only what is needed to build and run the proposals on the Jetson** (`flow/deploy/`).
+Training, data generation, the PyTorch reference pipeline, export and evaluation, and the full account of the
+results and of what was tried, are on the branch `dev` (`docs/flow/README.md` there). Scripts and modules named below
+that are not in `flow/deploy/` (`flow/evaluation/...`, `flow/export/...`, `flow/reference/...`) are on `dev`.
+
+## Files (`flow/deploy/`)
+
+| file | what |
+|---|---|
+| `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` | `trk_flow`: the inference process (C++). Runs the TensorRT engines in float16 and writes pose hypotheses into the tracker's hint buffer while the tracker searches |
+| `build_jetson.sh` | copies this folder to the Jetson (`~/flow_live`) and builds `trk_flow` against `~/tracker` |
+| `graphs/` | the deployed ONNX graphs (Git LFS): `stage1e` (position stage), `stage2e`, `refine`, `score` (pose stage, refinement, verifier) and their one-position versions `stage2e1`, `refine1`, `score1`; `deploy.json` (their settings) |
+| `build_engines.sh` | copies a folder of graphs to the Jetson and builds the float16 engines there with `trtexec` |
+| `live.py`, `trt_run.py` | the same process in Python (numpy and `tensorrt` of JetPack, no torch): reference for `trk_flow` |
+
+## Build and run
+
+```
+git lfs pull                                        # the graphs, if the clone was made without git-lfs
+tracker/tools/sync_to_jetson.sh                     # ~/tracker, ~/models on the Jetson; builds the tracker
+flow/deploy/build_jetson.sh                         # ~/flow_live/build/trk_flow
+flow/deploy/build_engines.sh start deployed         # ~/flow_probe/deployed: engines (detached, about 20 min)
+flow/deploy/build_engines.sh fetch deployed         # timings, once done
+# on the Jetson, next to d435_capture and trk_tracker:
+~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/deployed
+```
 
 ## Result (1,600 synthetic scenes, 320 per kind; `flow/data/eval2`)
 
@@ -125,54 +151,6 @@ over one position at a time and stopping at the first the tracker accepts (about
 / 161, but 12 more wrong poses among structures); merging hypotheses that have converged (they do not converge before
 the refinement); builder optimization levels 4 and 5, CUDA graphs and mixed precision (8 % at best).
 
-### Engine checks and speed variants (2026-11-27 and 28)
-
-The runs behind the configuration deployed on 2026-11-28 (Euler 2 + 2, three refinement steps, last-pose prior).
-Counts are correct / wrong / none of 1,600 scenes; the same configuration with other random numbers ranges over
-about 25 correct poses, so three seeds were run where it matters.
-
-Engine sets on the Jetson (`trk_flow --seed-offset 0, 1, 2`; network time for four positions):
-
-| position + pose steps, refinement steps | correct, three seeds | seed 0 | networks |
-|---|---|---|---|
-| 4 + 4, 6 | 1401, 1401, 1406 | 1401 / 52 / 147 | 84 ms |
-| 4 + 2, 6 (deployed until then) | 1385, 1385, 1378 | 1385 / 36 / 179 | 60.8 ms |
-| 2 + 2, 3 (`~/flow_probe/p2rf3`, deployed) | 1394, 1402, 1404 | 1394 / 42 / 164 | 50.4 ms |
-| 2 + 2, 6 / 1 + 2, 6 / 4 + 2, 3 | - | 1375 / 43 / 182, 1371 / 37 / 192, 1393 / 43 / 164 | 54.9 / 52.1 / 55.9 ms |
-| 4 + 1, 6 with float32 refinement | - | 1384 / 37 / 179 | 51.8 ms |
-| 2 + 1, 6 with float32 refinement | - | 1381 / 36 / 183 | 46.1 ms |
-| 2 + 1, 3 / 1 + 1, 3 | - | 1343 / 29 / 228, 1348 / 37 / 215 | 40.8 / 38.3 ms |
-
-- **The six-step float16 refinement engine of the earlier sets (`tanh`, `tanh2`) is inaccurate.** `trk_flow --dump` writes the inputs
-  and outputs of every engine and `replay.py` runs PyTorch on them: position stage, pose stage and verifier agree
-  (0.03 mm, 0.0 degrees median, 68 of 169,824 decisions changed), the refinement engine ends a median 11.6 degrees
-  from PyTorch and passes 26 % fewer hypotheses. With good pose-stage output the tracker result hardly changes
-  (two steps: 1389 / 41 / 170 with `--refine-tag fp32` against 1385 / 36 / 179); at four steps it gives 15 more wrong
-  poses (52 against 37, and 36 for PyTorch on the same inputs); with one pose step it fails (1162 / 14 / 424 against
-  1384 / 37 / 179). The three-step float16 engine and the refinement engine of the ReLU set agree with float32 (one
-  scene of 1,600 differs), so it is that build, not float16 as such. Float32 refinement costs 0.9 ms.
-- **Two pose steps against four**: PyTorch on the engine's own inputs loses 15 (1403 / 36 / 161 to 1388 / 41 / 171,
-  +10 -25); on linbox01 with three seeds +4, -4, -10. The earlier "level" result was one favourable seed.
-- **Fewer steps elsewhere hold** (PyTorch, against Euler 4 + 2 = 1399 / 42 / 159): position stage with 3, 2, 1 steps
-  1407 / 40 / 153, 1402 / 37 / 161, 1393 / 42 / 165; refinement with 4, 3 steps 1396 / 44 / 160, 1398 / 40 / 162.
-  One pose step needs all six refinement steps (see the table).
-- **Worse**: verifier on 256 points 1376 / 41 / 183; frozen model on 256 points 1347 / 29 / 224; a model trained on
-  256 points (`train.py --points 256`, verifier not retrained) 1368 / 30 / 202; a narrower second per-point stage
-  (`--mid 128,256`) 1380 / 38 / 182. Distillation to one pose step (`fewstep.py distill`, 8,000 steps) 1393 / 41 /
-  166, no better than one plain step (1390 / 37 / 173).
-- **ReLU** instead of GELU (retrained): the engines reproduce PyTorch (1366 / 47 / 187 against 1371 / 43 / 186 on the
-  same inputs), but the model is 15 to 35 correct poses worse than the frozen one on the Jetson's inputs (two seeds),
-  against 0 to 6 in the PyTorch pipeline. Left out.
-- **Position from a prior** (`trk_flow --prior-mm X`: no position stage, the true position moved by X mm, 32
-  hypotheses, 13.2 ms of networks): 10 mm 1421 / 3 / 176, 40 mm 1391 / 6 / 203, 80 mm 1189 / 3 / 408, 150 mm 13 / 0 /
-  1587. Positions of the position stage moved by 20 / 40 mm (`--center-shift-mm`): 1373 / 42 / 185, 1359 / 40 / 201.
-- **Idle penalty** (`jetson_idle.sh`, clock floor on): a proposal after a pause takes 68 ms of networks against 60.5
-  back to back. It appears between 50 and 100 ms of pause (10, 20, 50 ms: +0.2 to +0.7 ms; 100 to 700 ms: +7.5),
-  sits in the three convolution engines (13 to 15 % each, not in the refinement) and is not removed by the CPU
-  governor, the deep CPU idle state, GPU runtime power management, the memory clock, the GPU driver's power and
-  clock gating or load scaling, nor by a small engine run every 30 or 60 ms of the pause (`--keepalive-ms`). Cause
-  not found; a live proposal after a loss is always the slower case.
-
 ## Live path on the Jetson
 
 `live/trk_flow` reads the newest depth pair from the capture buffer while the tracker is in search state, computes
@@ -241,176 +219,6 @@ The numbers below are those of the first live test (engines Euler 4 + 8, before 
 - About a third of the hint records are not used because they are older than 400 ms when the tracker next searches
   (a proposal finished after the tracker had already found the object).
 - One run of each; the scenes are static and synthetic.
-
-## How it works
-
-Pose z = (q, p): rotation of the object in the rig frame and position of the model centroid.
-
-- **Flow** (`model.py`). A vector field on SO(3) x R^3, trained by flow matching: the network regresses the
-  velocity of the geodesic from the true pose (t = 0) to a source sample (t = 1). The source is centred on the true
-  pose (34 degrees, 40 mm), so it cannot be sampled at inference; inference starts from a set of orientations at
-  candidate positions. Solver: fixed steps from t = 1 to t = 0 (Euler by default, see above; `solver="rk4"` for
-  Runge-Kutta).
-- **Input.** 512 measured points within 0.16 m of a seed position, in the body frame of the current pose. Per
-  point, 19 numbers: position, camera, the vector to the closest point of the CAD surface with its normal, the
-  point-to-plane residual r, and r n, r (x cross n) (the terms of an ICP step). The closest-point table is a 128^3
-  grid (`flow/data/table.npy`).
-- **Network** (`model.FlowNet`). PointNet style, 1.18 M parameters. Outputs the velocity (6 numbers) and a per-point
-  object / clutter logit.
-- **Proposals** (`propose.py`). (1) Position: 32 seeds spread over the cloud, each integrated from a random rotation;
-  the end positions are grouped and the 4 groups with the most object points are kept. (2) Pose: at each position
-  the flow starts from 32 orientations spread over SO(3). (3) Verifier, then grouping (15 mm, 15 degrees); the best of
-  each group goes to the tracker, highest score first, at most 16 (`TrackerCore::set_hints`, docs/tracker/DESIGN.md
-  section 13).
-- **Verifier** (`verifier.py`, 0.53 M parameters). Each end pose is refined by 6 point-to-plane steps against the
-  table on its own 512 points, then scored from the residual features of the cloud and from how much of 256 model
-  points the cloud explains. Poses below 0.85 are not handed over. It is trained on outputs of the flow itself,
-  labelled by their error after the refinement. Rejecting is what helps; reordering alone does not.
-
-## Synthetic data (`scene.py`, `make_data.py`)
-
-Ray casting of the object mesh and clutter from both cameras (rig, intrinsics and work volume of the tracker), then a
-sensor model: disparity noise (0.05 to 0.22 px, half of it correlated over 16 px; sigma_z grows with z^2), flying
-pixels and holes at depth edges, holes at grazing angles, dropout patches, missing pixels, 1 mm quantization. Each
-camera is rendered from a pose 0.15 degrees / 1 mm (sigma) off its nominal pose. Clutter is made of boxes, capsules
-and cylinders. None of the noise parameters was fitted to recordings of the real cameras.
-
-## Files
-
-The folder is split by what the code is for. Each stage imports only `core/` and the stages above it in this table.
-
-| folder | stage | files |
-|---|---|---|
-| `core/` | shared by every stage | `model.py` (constants, closest-point table and per-point features, `FlowNet`, the field, the solver, training pairs), `verifier.py` (refinement `icp`, `Verifier`), `rig.py` (cameras, work volume, cloud of a depth pair), `geom.py` (rotations) |
-| `datagen/` | data generation | `scene.py` (synthetic scenes: clutter, sensor model, rendering), `make_data.py` (training shards and evaluation sets; reader of evaluation sets) |
-| `training/` | training | `train.py` (flow matching of `FlowNet`, closest-point table), `train_verifier.py` (the verifier) |
-| `reference/` | the pipeline in PyTorch | `propose.py` (depth pair -> hypotheses for the tracker): the definition of the pipeline that `export/` turns into graphs and that `evaluation/` and `training/` check models with on a workstation. Not what runs on the Jetson |
-| `export/` | from checkpoint to ONNX graphs | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes) |
-| `deploy/` | inference on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++, runs the TensorRT engines in float16 and feeds the tracker's hint buffer), `build_jetson.sh`, `graphs/` (the deployed ONNX graphs, Git LFS), `build_engines.sh` (builds and times the engines on the Jetson from a folder of graphs), `live.py` (the same process in Python with numpy and TensorRT, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
-| `evaluation/` | evaluation and demo | `evaluate.py`, `compare.py` (tracker runs and the table; paired comparison with the exact sign test), `remote_eval.sh` (proposals on the GPU machine, tracker runs on the Mac), `trt_eval.py` (the evaluation set through the engines), `replay.py` (PyTorch on the engine inputs written by `trk_flow --dump`), `live_test.sh`, `live_eval.py` (live test on the Jetson without cameras, and its table), `demo.py` (viser demo) |
-| `checkpoints/` | the released model (Git LFS) | `flow.pt`, `verifier.pt`, `table.npy` (closest-point table of the object): the defaults of `reference/`, `export/` and `evaluation/`. `deploy/graphs/` is their export |
-| `tests.py` | | checks of the mathematics |
-
-The deployed path is `training/` (checkpoint) -> `export/` (ONNX graphs, then TensorRT engines built on the Jetson) ->
-`deploy/` (`trk_flow` runs the engines). PyTorch is not on that path at run time: nothing in `deploy/` imports torch or
-any other stage, and the Jetson needs only that folder, the engines and the tracker.
-Generated files are not in git and not part of the code: `flow/data/` (scene sets) and `flow/runs/` (training
-runs, exports, logs). To release a newly trained model, copy `flow/runs/NAME/model.pt` over the file in
-`flow/checkpoints/`, export again into `flow/deploy/graphs/` and commit both.
-
-This folder as described here is the branch `dev`. The branch `main` holds only what is needed to build and deploy:
-`flow/deploy/` with the graphs.
-
-The scripts of the experiments that the sections above cite
-(`fewstep.py`, `simulate.py`, `jetson_time.sh`, `jetson_tune*.sh`, `jetson_fast*.sh`, `jetson_contention.sh`,
-`jetson_idle.sh`, `live/fused_probe.cu`; paths of the flat layout before 2026-12-07), the animations (`anim/`) and `presentation/` were removed from `main` on
-2026-12-06; they are on the branch `archive/pre-cleanup`. The one-step experiments (Beckmann transport, Riemannian
-MeanFlow; negative results, nothing deployed) are on the branch `experiment/riemannian-beckmann-transport`
-(`flow/BTM.md`, `flow/RMF.md` there).
-
-Data is not in git: `flow/data/train` (24,000 scenes) and `flow/data/eval2` (1,600 scenes) are made again from their
-seeds by the commands below.
-
-## Run
-
-```
-uv run python -m flow.tests
-uv run python -m flow.datagen.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
-uv run python -m flow.datagen.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
-uv run python -m flow.training.train --make-table                           # closest-point table flow/checkpoints/table.npy (needs open3d; already in git)
-# on the GPU machine (data and table copied there; see docs/MACHINE_CHANGES.md); FLOW_GPU_GB=7 limits the memory
-python -m flow.training.train --run flow/runs/flow                             # 30,000 steps of 256; 47 steps/s on an RTX 4090
-python -m flow.training.train_verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier      # 15,000 steps, about 35 min
-# release: cp flow/runs/flow/model.pt flow/checkpoints/flow.pt; cp flow/runs/verifier/model.pt flow/checkpoints/verifier.pt
-# on the Mac
-uv run python -m flow.evaluation.evaluate --eval flow/data/eval_demo          # proposals (about 50 min on an M2), tracker runs, table
-uv run python -m flow.evaluation.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
-uv run python -m flow.evaluation.demo                                         # http://localhost:8090
-# Jetson (ssh jetson): graphs, engines, then the evaluation set through the engines
-uv run python -m flow.export.graphs --deploy --act tanh_gelu --out flow/deploy/graphs    # the graphs of trk_flow from flow/checkpoints (--stage1-steps, --pose-steps, --refine-steps: other sets, into another folder)
-flow/deploy/build_engines.sh start NAME [DIR]                                # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min); DIR default flow/deploy/graphs
-# the deployed folder ~/flow_probe/p2rf3 was put together from the engines of three exports (tanh2, p2, rf3; docs/MACHINE_CHANGES.md);
-# flow/deploy/graphs holds exactly those graphs (checked byte for byte), so one build from it gives the same set
-# live path: tracker and inference process on the Jetson
-tracker/tools/sync_to_jetson.sh && flow/deploy/build_jetson.sh          # ~/tracker/build, ~/flow_live/build/trk_flow
-flow/evaluation/live_test.sh 8 0 "hints nohints" && uv run python -m flow.evaluation.live_eval    # 200 scenes with and without hints, about 20 min
-# by hand on the Jetson, next to d435_capture and trk_tracker:
-#   ~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/p2rf3
-```
-
-The demo shows the stored Runge-Kutta run (`flow/data/eval_demo`) and calls the solver explicitly.
-
-The copy of this folder on the GPU machine (`~/tracking-flow`, `docs/MACHINE_CHANGES.md`) still has the flat layout
-of before 2026-12-07; `evaluation/remote_eval.sh` calls the modules by their new names, so copy `flow/` there again
-before using it.
-
-An evaluation folder holds links to `scenes.bin`, `meta.npz` and `baseline.csv` of the scene set
-(`flow/evaluation/remote_eval.sh` makes them). Compare models through the tracker, not on the validation numbers of the
-trainer: three times a model that looked better on validation was not better through the tracker.
-
-## Fresh scenes and robustness (2026-11-28 and 29)
-
-A second set of 1,600 scenes (`flow/data/eval3` on the GPU machine, seed 880001, 320 per kind), used for no choice of
-any kind, and sets of the same seed in which one property of the scenes is changed (`flow.datagen.make_data eval --ext-scale,
---noise-scale, --depth-scale, --edge`; the random numbers are the same, so the scenes differ only in that property).
-Deployed configuration in PyTorch (Euler 2 + 2, 3 refinement steps, threshold 0.85); correct / wrong / none; tracker
-runs on the GPU machine (`trk_hint_eval` built there; same output as the Mac build).
-
-| scenes | flow + verifier + ICP | classical search |
-|---|---|---|
-| as trained (camera poses off by 0.15 degrees, 1 mm sigma) | 1356 / 55 / 189 | 937 / 139 / 524 |
-| camera poses exact | 1374 / 49 / 177 | 944 / 156 / 500 |
-| camera pose error x 2 (0.3 degrees, 2 mm) | 1164 / 76 / 360 | 820 / 140 / 640 |
-| x 4 (0.6 degrees, 4 mm) | 435 / 247 / 918 | 330 / 276 / 994 |
-| x 8 (1.2 degrees, 8 mm) | 40 / 198 / 1362 | 44 / 265 / 1291 |
-| disparity noise x 2 | 1102 / 28 / 470 | 809 / 87 / 704 |
-| disparity noise x 3 | 802 / 14 / 784 | 576 / 61 / 963 |
-| depth scale: camera A 1 % far, camera B 1 % near | 573 / 28 / 999 | 410 / 63 / 1127 |
-| depth scale 2 % | 61 / 50 / 1489 | 53 / 60 / 1487 |
-| object anywhere in the work volume and the images (no margins) | 1286 / 51 / 263 | 898 / 132 / 570 |
-
-By kind on the fresh set (flow, classical in brackets): clean 320 (315), hand 252 (223), rod 319 (288), structures
-288 (47), everything 177 (64).
-
-- The figure on fresh scenes is about 45 correct poses lower and 15 wrong ones higher than on `eval2` (three seeds of
-  the same configuration there: 1407 / 35 / 158, 1396 / 40 / 164, 1400 / 43 / 157). The advantage over the classical
-  search is the same.
-- What the pipeline does not tolerate is the two cameras disagreeing: pose errors of 0.6 degrees and 4 mm per camera,
-  or depth scales 2 % apart, remove most correct poses, and the wrong poses rise. The classical search falls at the
-  same rate, so the limit is in the tracker's ICP and fit check on the merged cloud, not in the proposals. The
-  tracker's calibration (`trk_calib`) is the remedy; it was not available in the camera run (see "Not done").
-- More depth noise costs correct poses but not wrong ones.
-- On the fresh set: Runge-Kutta 4 + 4 with 6 refinement steps 1376 / 52 / 172 (against deployed +48 -28, p = 0.03);
-  Euler 4 + 4 with 6 refinement steps 1362 / 62 / 176 (+40 -34); no verifier 1325 / 170 / 105; threshold 0.5:
-  1363 / 81 / 156; 0.7: 1366 / 65 / 169; 0.95: 1341 / 36 / 223. The threshold 0.85 is not at a special point; lower
-  and higher trade correct poses against wrong ones as on `eval2`.
-- Verifier trained on the outputs of the deployed solver (`verifier --flow-steps 2 --refine-steps 3`): 1353 / 58 /
-  189 on the fresh set, 1399 / 39 / 162 on `eval2`. A second seed of the standard verifier: 1346 / 55 / 199 and
-  1398 / 35 / 167. Neither differs from the deployed verifier (all p > 0.09); the deployed one is kept.
-
-## What was tried and left out
-
-The code of everything below is in git at the commit "Checkpoint: verifier, encoder and training experiments"
-(c8f5bc9) and was removed after it. Figures are correct / wrong / none on the 1,600 scenes; the frozen flow without
-the verifier is 1359 / 142 / 99, and two seeds of it differ by +31 -34 scenes (the noise floor).
-
-- **First flow model** (network predicts the remaining motion, Euler steps with end-point corrections): 318 / 46 /
-  36 on an earlier 400-scene set, against 327 / 44 / 29 for the frozen flow there.
-- **RNODE** (Finlay et al., arXiv 2002.02798: likelihood training with kinetic and Jacobian regularizers). Did not
-  train from scratch; as fine-tuning it was at best neutral. The frozen flow is its network trained with the
-  flow-matching warm start alone.
-- **Verifier threshold.** Reorder only 1344 / 163 / 93; 0.5: 1403 / 62 / 135; 0.7: 1407 / 51 / 142; 0.85:
-  1407 / 42 / 151; 0.95: 1389 / 32 / 179.
-- **Solver** (without the verifier). Euler x 8 equals RK4 x 4 at half the evaluations (1364 / 142 / 94); Euler x 4
-  in both stages is 1346 / 151 / 103. The verifier is trained on Euler x 4 outputs.
-- **Encoders.** Lean Point Networks (Le et al., arXiv 1907.00960): 1345 / 177 / 78. LitePT (Yue et al., arXiv
-  2512.13689), small: 1355 / 167 / 78 with cells in the body frame, 1351 / 184 / 65 with cells in the rig frame.
-  Both better on validation, no more correct poses through the tracker, significantly more wrong ones; with the
-  verifier they equal the frozen model (1402 / 78 / 120, 1415 / 51 / 134, 1413 / 50 / 137).
-- **Training recipe** (all within the noise floor unless noted): logit-normal or beta time sampling, 30 % uniform
-  source, loss normalization, wider source, weight decay, weight averaging; mask-gated pooling was worse (1274 / 182 /
-  144).
-- **Data.** 2 and 3 times the scenes, and added hand and heavy-clutter scenes: no change.
 
 ## Not done
 
