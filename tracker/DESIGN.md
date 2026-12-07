@@ -253,14 +253,14 @@ fit check. The hint ICP runs are not time-sliced in this version (12 hypotheses:
 ```
 d435_capture -> /d435_pairs --+--> trk_tracker --> /trk_pose, /trk_cloud
                               |        ^  reads the newest hint record while in search state
-                              +--> trk_flow (../flow/live) --> /trk_hints (4 slots, hint record)
+                              +--> trk_flow (../flow/deploy) --> /trk_hints (4 slots, hint record)
 ```
 
 - **Hint record** (`records.hpp`, version 1, 2176 bytes): count, hint sequence number, pair sequence number and
   writer instance of the pair used, its measurement time (as in the pose record), publish time, timings, then up to
   16 scores and poses `T_rig_from_object`, best first. Ring `/trk_hints` (`hints.buffer`), same protocol as the other
   rings.
-- **Inference process** `trk_flow` (`../flow/live/trk_flow.cpp`; TensorRT, not part of the tracker programs). While
+- **Inference process** `trk_flow` (`../flow/deploy/trk_flow.cpp`; TensorRT, not part of the tracker programs). While
   the newest pose record says search, it takes the newest pair, computes the hypotheses and publishes them. It gets
   everything from the tracker side through the C interface `src/flowio` (library `trk_flowio`): configuration and
   calibration, the pair reader (`PairSource`), the cloud for the network (every 2nd pixel, work volume), the state of
@@ -275,7 +275,7 @@ d435_capture -> /d435_pairs --+--> trk_tracker --> /trk_pose, /trk_cloud
 - **Cost in the tracker**: the cycle that tries the hypotheses is not time-sliced: median 6.8 ms, maximum 49 ms in the
   live test (16 hypotheses at most).
 - **Test without cameras**: `trk_scenes` shows scenes of a scenes file in the pair buffer (empty images for 0.7 s,
-  then the scene for 2 s); `../flow/live_test.sh` runs it with the tracker and the inference process on the Jetson,
+  then the scene for 2 s); `../flow/evaluation/live_test.sh` runs it with the tracker and the inference process on the Jetson,
   with and without hints (results: `../flow/README.md`).
 
 ## 14. Switchable CPU paths (added 2026-11-26)

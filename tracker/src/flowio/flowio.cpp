@@ -1,8 +1,8 @@
-// C interface for the inference process of the flow module (../flow/live.py, Python with ctypes): everything that
+// C interface for the inference process of the flow module (../flow/deploy/live.py, Python with ctypes): everything that
 // process needs from the tracker side, built from the same classes the tracker uses.
 //   - configuration, calibration and model (centroid) as the tracker loads them
 //   - the newest pair of the capture pair buffer (PairSource) and its cloud for the network: every stride-th pixel of
-//     both images, pinhole back-projection, rig frame, points inside the work volume (as flow/scene.py Rig.cloud)
+//     both images, pinhole back-projection, rig frame, points inside the work volume (as flow/datagen/scene.py Rig.cloud)
 //   - the state of the tracker (newest record of the pose buffer)
 //   - the writer of the hint buffer (HintRecord, DESIGN.md 13)
 // Built as the shared library trk_flowio. Not used by the tracker itself. All functions return 0 on success unless

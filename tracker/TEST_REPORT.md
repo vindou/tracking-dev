@@ -2,6 +2,7 @@
 
 Date of the final runs: 2026-11-18 (Mac). The Jetson clock is about 8 h behind and set to 2023; Jetson log time stamps
 use that clock. Every value below comes from the log file named in its row (paths relative to `tracker/logs/`).
+The log files themselves are not on `main`: they are on the branch `archive/with-test-logs` (36 MB).
 Deviations and interpretations are numbered in `DEVIATIONS.md` and referred to as "D<n>".
 
 Result counts: **PASS** the criterion was met; **FAIL** the criterion was not met; **BLOCKED** the test could not be

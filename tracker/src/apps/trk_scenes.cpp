@@ -2,7 +2,7 @@
 // file (format: trk_hint_eval.cpp) one after another in a pair buffer with the capture layout, like trk_replay.
 // Each scene: --blank seconds of empty images (the tracker loses the object and goes to search), then the pair of
 // the scene for --hold seconds, at the pair period of the cameras. The log has one line per scene with the times of
-// the first and the last pair of the scene and the true pose, for flow/live_eval.py.
+// the first and the last pair of the scene and the true pose, for flow/evaluation/live_eval.py.
 //   trk_scenes --scenes FILE --log CSV [--first 0] [--step 1] [--count 0 (all)] [--hold 2.0] [--blank 0.7]
 //              [--shm-name /d435_pairs] [--start-delay 1.0] [--again 1]
 // --again N: every scene is shown N times (empty images before each; one log line per showing, column showing):

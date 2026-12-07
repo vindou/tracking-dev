@@ -4,7 +4,7 @@
 //               [--initial-pose x,y,z,qw,qx,qy,qz]   (test option: start in track state at this pose)
 //               [--no-hints]                         (do not read the hint buffer)
 //
-// While in search state the loop takes the newest record of the hint buffer (pose hypotheses from ../flow/live.py,
+// While in search state the loop takes the newest record of the hint buffer (pose hypotheses from ../flow/deploy/live.py,
 // DESIGN.md 13), if a writer exists, and gives hypotheses that are not older than hints.max_age_ms to the core.
 //
 // Threads: loop (wait for the pair notification, newest pair, stages 1-6, publish pose every cycle and cloud at

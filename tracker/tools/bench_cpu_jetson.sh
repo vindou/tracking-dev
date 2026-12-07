@@ -8,7 +8,7 @@
 #   flags:   generic (-O3 as before), tuned (-mcpu=cortex-a78ae), lto (tuned + link-time optimization)
 #   search:  kdtree (the port), bounded and table_exact (same correspondences), table (may differ slightly)
 #   hints:   1 thread, 4 threads
-# Needs on the Jetson: ~/flow_probe/frozen/trt_eval/scenes.bin and cpp_hints.bin (flow/live_test.sh puts them there),
+# Needs on the Jetson: ~/flow_probe/frozen/trt_eval/scenes.bin and cpp_hints.bin (flow/evaluation/live_test.sh puts them there),
 # ~/models, ~/capture. Prints the table of tools/cpu_bench_table.py; the files are copied to flow/runs/cpuopt/jetson/.
 # Nothing else should run on the Jetson meanwhile. About 25 minutes with STEP = 8.
 set -euo pipefail

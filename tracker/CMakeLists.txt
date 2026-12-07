@@ -99,7 +99,7 @@ foreach(app ${TRK_APPS})
 endforeach()
 target_compile_definitions(trk_tests PRIVATE TRK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
-# C interface for the inference process of the flow module (../flow/live.py loads it with ctypes).
+# C interface for the inference process of the flow module (../flow/deploy/live.py loads it with ctypes).
 add_library(trk_flowio SHARED src/flowio/flowio.cpp)
 target_compile_options(trk_flowio PRIVATE ${TRK_WARN})
 target_link_libraries(trk_flowio PRIVATE trk_core)

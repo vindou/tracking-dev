@@ -107,7 +107,7 @@ static_assert(sizeof(CloudRecord) == 64 + 16 * kCloudMaxPoints, "layout");
 static_assert(offsetof(CloudRecord, points) == 64, "layout");
 
 // ----------------------------------------------------------------------------------------------- hint record
-// Pose hypotheses from an external source (the flow module, ../flow/live.py) for the tracker in search state.
+// Pose hypotheses from an external source (the flow module, ../flow/deploy/live.py) for the tracker in search state.
 constexpr uint32_t kHintRecordVersion = 1;
 constexpr const char* kHintRecordType = "hints";
 constexpr uint32_t kHintSlots = 4;

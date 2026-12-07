@@ -86,5 +86,9 @@ flow/runs/
 # local leftovers of the removed animations (rendered videos, caches)
 flow/anim/
 
-# over GitHub's 100 MB limit
-tracker/logs/long_30min/viewer_poses.csv
+# test logs (written by the acceptance scripts; the logs the test reports cite are on the branch archive/with-test-logs)
+tracker/logs/
+capture/test_logs/
+
+# editor settings
+.vscode/

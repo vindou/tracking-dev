@@ -5,7 +5,7 @@ trilinear, so the field has kinks at the cell faces and the solver tests use loo
 import numpy as np
 import torch
 
-from . import geom, model, verifier
+from .core import geom, model, verifier
 
 
 def _setup(B=3, N=40, seed=0):

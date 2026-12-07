@@ -6,7 +6,7 @@ Pose tracking of one known object with two Intel RealSense D435i on a Jetson Ori
 |---|---|---|
 | `capture/` | camera capture process: synchronised depth pairs into a shared buffer | `capture/README.md` |
 | `tracker/` | the tracker (C++): search, ICP, fit check, filter, logs, tools | `tracker/README.md` |
-| `flow/` | learned pose proposals for the tracker in search state (flow matching, verifier), training, evaluation, the inference process on the Jetson | `flow/README.md` |
+| `flow/` | learned pose proposals for the tracker in search state. Split by stage: `core/` (model), `datagen/` (synthetic data), `training/`, `inference/`, `export/` (checkpoint to TensorRT engines), `deploy/` (the process on the Jetson), `evaluation/` | `flow/README.md` |
 | `viewer/` | live viewer and demo script | `viewer/DEMO.md` |
 | `models/`, `assets/` | the test object and rig: tracker models, CAD, camera transforms | |
 
@@ -28,12 +28,12 @@ Run everything from the repository root through `uv run`, which uses that enviro
 ```
 uv run python viewer/viewer.py --host 192.168.55.1
 uv run python tracker/tools/make_model.py --step assets/test_object.step --out models
-uv run python -m flow.demo
+uv run python -m flow.evaluation.demo
 ```
 
 - Add or change a package: `uv add NAME` (or edit `pyproject.toml`), then commit `pyproject.toml` and `uv.lock`.
 - uv keeps its environment in `.venv/` (ignored by git); delete the folder and run `uv sync` to rebuild it.
-- The Jetson does not use uv: `flow/live.py` and `flow/trt_run.py` run there with the system `python3` of JetPack
+- The Jetson does not use uv: `flow/deploy/live.py` and `flow/deploy/trt_run.py` run there with the system `python3` of JetPack
   (numpy and `tensorrt` only).
 - The GPU machines used for training have their own environment (`tracker/MACHINE_CHANGES.md`).
 
@@ -63,7 +63,7 @@ From the Mac, two scripts copy the sources to the Jetson (`ssh jetson`) and run 
 
 ```
 tracker/tools/sync_to_jetson.sh        # tracker/ and models/ -> ~/tracker, ~/models; builds the tracker
-flow/live/build_jetson.sh              # flow/live/ -> ~/flow_live; builds trk_flow
+flow/deploy/build_jetson.sh              # flow/deploy/ -> ~/flow_live; builds trk_flow
 ```
 
 **On the Mac** (unit tests and offline tools only; the live programs need Linux, the cameras and TensorRT). Needs
@@ -77,7 +77,7 @@ cmake -S tracker -B tracker/build-mac -G Ninja && ninja -C tracker/build-mac
 (cd tracker && build-mac/trk_tests)                  # 26 tests
 ```
 
-`tracker/build-mac/trk_hint_eval` is the program `flow.evaluate` runs, so the tracker build is needed before the
+`tracker/build-mac/trk_hint_eval` is the program `flow.evaluation.evaluate` runs, so the tracker build is needed before the
 evaluations of the flow module. The tracker build targets the processor it is built on; when the programs are
 built on one machine and run on another, add `-DTRK_TUNE=OFF`.
 
@@ -89,6 +89,12 @@ Changes made on the machines (Jetson, GPU machine) are listed in `tracker/MACHIN
 `cpuload` tool its acceptance tests run from `~/rs_investigation` on the Jetson). That folder was removed from `main`
 on 2026-12-07 and is on the branch `archive/with-rs-investigation`.
 
+What runs on the Jetson: `capture/`, `tracker/`, `flow/deploy/`, `models/` and the engines built by `flow/export/`.
+Everything else (`flow/datagen`, `flow/training`, `flow/evaluation`, `viewer/`, the tools) runs on a workstation.
+Generated data, checkpoints and logs are never in git (`flow/data/`, `flow/runs/`, `tracker/logs/`,
+`capture/test_logs/`, `viewer/demo_logs/`).
+
 Branches: `main` is the deployed state. `archive/pre-cleanup` is `main` before experiment scripts, animations and
-presentation figures were removed (2026-12-06). `experiment/riemannian-beckmann-transport` holds the one-step
+presentation figures were removed (2026-12-06). `archive/with-test-logs` is `main` before the staged layout of `flow/`, with the test logs that the test reports
+cite. `experiment/riemannian-beckmann-transport` holds the one-step
 pose-stage experiments; their results are negative and nothing from them is in `main`.

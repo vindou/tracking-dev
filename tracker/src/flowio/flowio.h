@@ -1,5 +1,5 @@
 /* C interface of the tracker side for the inference process of the flow module (flowio.cpp, library trk_flowio).
-   Used by flow/live/trk_flow.cpp (C++) and flow/live.py (Python, ctypes). Functions return 0 on success unless
+   Used by flow/deploy/trk_flow.cpp (C++) and flow/deploy/live.py (Python, ctypes). Functions return 0 on success unless
    stated; err (if not null) receives a message. */
 #pragma once
 #include <stdint.h>

@@ -1,1 +1,0 @@
-t4 cover A: D435i_1 written = 234322070408, expected 234322070408 -> PASS

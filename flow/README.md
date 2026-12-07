@@ -277,27 +277,26 @@ and cylinders. None of the noise parameters was fitted to recordings of the real
 
 ## Files
 
-| file | what |
-|---|---|
-| `model.py` | constants, closest-point table and per-point features, `FlowNet`, the field, the solver, training pairs |
-| `verifier.py` | refinement (`icp`), `Verifier`, its training |
-| `train.py` | flow-matching training of `FlowNet` |
-| `propose.py` | depth pair -> hypotheses for the tracker; writes the hint file of an evaluation set |
-| `evaluate.py`, `compare.py` | tracker runs and the table; paired comparison of two result folders (exact sign test) |
-| `demo.py` | viser demo |
-| `scene.py`, `make_data.py`, `geom.py` | synthetic scenes, data sets, rotations |
-| `tests.py` | checks of the mathematics |
-| `remote_eval.sh` | proposals on the GPU machine, tracker runs on the Mac |
-| `export.py` | ONNX graphs for TensorRT (`FastNet`: the rearranged network), inputs and reference outputs of scenes |
-| `trt_run.py`, `trt_eval.py` | runs the engines on the Jetson (numpy and `tensorrt` only); the evaluation set through them and the tracker |
-| `live/` | `trk_flow`: the inference process on the Jetson (C++, TensorRT); `build_jetson.sh` |
-| `live.py` | the same process in Python (numpy, no torch); reference for `trk_flow` |
-| `replay.py` | PyTorch on the engine inputs written by `trk_flow --dump`: engine against model, stage by stage |
-| `live_test.sh`, `live_eval.py` | live test on the Jetson without cameras, and its table |
+The folder is split by what the code is for. Each stage imports only `core/` and the stages above it in this table.
+
+| folder | stage | files |
+|---|---|---|
+| `core/` | shared by every stage | `model.py` (constants, closest-point table and per-point features, `FlowNet`, the field, the solver, training pairs), `verifier.py` (refinement `icp`, `Verifier`), `rig.py` (cameras, work volume, cloud of a depth pair), `geom.py` (rotations) |
+| `datagen/` | data generation | `scene.py` (synthetic scenes: clutter, sensor model, rendering), `make_data.py` (training shards and evaluation sets; reader of evaluation sets) |
+| `training/` | training | `train.py` (flow matching of `FlowNet`, closest-point table), `train_verifier.py` (the verifier) |
+| `inference/` | inference in PyTorch | `propose.py` (depth pair -> hypotheses for the tracker; writes the hint file of an evaluation set) |
+| `export/` | from checkpoint to engines | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes), `jetson_deploy.sh` (builds and times the engines on the Jetson) |
+| `deploy/` | what runs on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++ with TensorRT), `build_jetson.sh`, `live.py` (the same process in Python with numpy, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
+| `evaluation/` | evaluation and demo | `evaluate.py`, `compare.py` (tracker runs and the table; paired comparison with the exact sign test), `remote_eval.sh` (proposals on the GPU machine, tracker runs on the Mac), `trt_eval.py` (the evaluation set through the engines), `replay.py` (PyTorch on the engine inputs written by `trk_flow --dump`), `live_test.sh`, `live_eval.py` (live test on the Jetson without cameras, and its table), `demo.py` (viser demo) |
+| `tests.py` | | checks of the mathematics |
+
+Nothing in `deploy/` imports torch or any other stage: the Jetson needs only that folder, the engines and the tracker.
+Generated files are not in git and not part of the code: `flow/data/` (scene sets, table) and `flow/runs/`
+(checkpoints, exports, logs).
 
 `jetson_deploy.sh` builds the deployed engines. The scripts of the experiments that the sections above cite
 (`fewstep.py`, `simulate.py`, `jetson_time.sh`, `jetson_tune*.sh`, `jetson_fast*.sh`, `jetson_contention.sh`,
-`jetson_idle.sh`, `live/fused_probe.cu`), the animations (`anim/`) and `presentation/` were removed from `main` on
+`jetson_idle.sh`, `live/fused_probe.cu`; paths of the flat layout before 2026-12-07), the animations (`anim/`) and `presentation/` were removed from `main` on
 2026-12-06; they are on the branch `archive/pre-cleanup`. The one-step experiments (Beckmann transport, Riemannian
 MeanFlow; negative results, nothing deployed) are on the branch `experiment/riemannian-beckmann-transport`
 (`flow/BTM.md`, `flow/RMF.md` there).
@@ -309,37 +308,41 @@ Models and data are not in git: `flow/runs/flow/model.pt` (flow), `flow/runs/ver
 
 ```
 uv run python -m flow.tests
-uv run python -m flow.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
-uv run python -m flow.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
-uv run python -m flow.train --make-table                           # closest-point table (needs open3d)
+uv run python -m flow.datagen.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
+uv run python -m flow.datagen.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
+uv run python -m flow.training.train --make-table                           # closest-point table (needs open3d)
 # on the GPU machine (data and table copied there; see tracker/MACHINE_CHANGES.md); FLOW_GPU_GB=7 limits the memory
-python -m flow.train --run flow/runs/flow                             # 30,000 steps of 256; 47 steps/s on an RTX 4090
-python -m flow.verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier      # 15,000 steps, about 35 min
+python -m flow.training.train --run flow/runs/flow                             # 30,000 steps of 256; 47 steps/s on an RTX 4090
+python -m flow.training.train_verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier      # 15,000 steps, about 35 min
 # on the Mac
-uv run python -m flow.evaluate --eval flow/data/eval_demo          # proposals (about 50 min on an M2), tracker runs, table
-uv run python -m flow.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
-uv run python -m flow.demo                                         # http://localhost:8090
+uv run python -m flow.evaluation.evaluate --eval flow/data/eval_demo          # proposals (about 50 min on an M2), tracker runs, table
+uv run python -m flow.evaluation.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
+uv run python -m flow.evaluation.demo                                         # http://localhost:8090
 # Jetson (ssh jetson): graphs, engines, then the evaluation set through the engines
-uv run python -m flow.export --deploy --act tanh_gelu --out flow/runs/export_NAME   # the graphs of trk_flow (--stage1-steps, --pose-steps, --refine-steps: other sets)
-flow/jetson_deploy.sh start NAME                                      # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min)
+uv run python -m flow.export.graphs --deploy --act tanh_gelu --out flow/runs/export_NAME   # the graphs of trk_flow (--stage1-steps, --pose-steps, --refine-steps: other sets)
+flow/export/jetson_deploy.sh start NAME                                      # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min)
 # the deployed folder ~/flow_probe/p2rf3 was put together from the engines of three such exports (tanh2, p2, rf3; tracker/MACHINE_CHANGES.md)
 # live path: tracker and inference process on the Jetson
-tracker/tools/sync_to_jetson.sh && flow/live/build_jetson.sh          # ~/tracker/build, ~/flow_live/build/trk_flow
-flow/live_test.sh 8 0 "hints nohints" && uv run python -m flow.live_eval    # 200 scenes with and without hints, about 20 min
+tracker/tools/sync_to_jetson.sh && flow/deploy/build_jetson.sh          # ~/tracker/build, ~/flow_live/build/trk_flow
+flow/evaluation/live_test.sh 8 0 "hints nohints" && uv run python -m flow.evaluation.live_eval    # 200 scenes with and without hints, about 20 min
 # by hand on the Jetson, next to d435_capture and trk_tracker:
 #   ~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/p2rf3
 ```
 
-The demo shows the stored Runge-Kutta run (`flow/data/eval_demo`) and call the solver explicitly.
+The demo shows the stored Runge-Kutta run (`flow/data/eval_demo`) and calls the solver explicitly.
+
+The copy of this folder on the GPU machine (`~/tracking-flow`, `tracker/MACHINE_CHANGES.md`) still has the flat layout
+of before 2026-12-07; `evaluation/remote_eval.sh` calls the modules by their new names, so copy `flow/` there again
+before using it.
 
 An evaluation folder holds links to `scenes.bin`, `meta.npz` and `baseline.csv` of the scene set
-(`flow/remote_eval.sh` makes them). Compare models through the tracker, not on the validation numbers of the
+(`flow/evaluation/remote_eval.sh` makes them). Compare models through the tracker, not on the validation numbers of the
 trainer: three times a model that looked better on validation was not better through the tracker.
 
 ## Fresh scenes and robustness (2026-11-28 and 29)
 
 A second set of 1,600 scenes (`flow/data/eval3` on the GPU machine, seed 880001, 320 per kind), used for no choice of
-any kind, and sets of the same seed in which one property of the scenes is changed (`make_data eval --ext-scale,
+any kind, and sets of the same seed in which one property of the scenes is changed (`flow.datagen.make_data eval --ext-scale,
 --noise-scale, --depth-scale, --edge`; the random numbers are the same, so the scenes differ only in that property).
 Deployed configuration in PyTorch (Euler 2 + 2, 3 refinement steps, threshold 0.85); correct / wrong / none; tracker
 runs on the GPU machine (`trk_hint_eval` built there; same output as the Mac build).

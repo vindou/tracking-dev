@@ -3,7 +3,8 @@
 Hardware: Jetson Orin Nano, two D435i (A = 234322070408, B = 234322070144), firmware 5.17.3.10, USB 3 (5000M), librealsense
 2.59.1 (RSUSB backend), depth 848x480 Z16 @90. Compiler on the Jetson: g++ 11.4.0.
 
-Log paths: `~/capture_logs/...` on the Jetson. Copies are in `test_logs/` in this directory, with the same names. The
+Log paths: `~/capture_logs/...` on the Jetson. Copies are in `test_logs/` in this directory, with the same names. (The copies are not on
+`main`: they are on the branch `archive/with-test-logs`.) The
 `pairs.csv` files are left out of the copies because they are 42 MB. Each T2 run directory contains:
 
 - `stdout.log`: status lines and final counters.
