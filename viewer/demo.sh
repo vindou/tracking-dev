@@ -9,7 +9,7 @@ JETSON=${JETSON:-jetson}
 JETSON_IP=${JETSON_IP:-192.168.55.1}
 HTTP_PORT=${HTTP_PORT:-8080}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PY=$ROOT/.venv/bin/python
+PY="uv run --project $ROOT python"
 RUN=/tmp/trk_demo
 LOG=$ROOT/viewer/demo_logs/$(date +%Y%m%d_%H%M%S)
 mkdir -p "$LOG"
@@ -33,7 +33,7 @@ for p in capture tracker bridge; do
 done
 EOF
 
-"$PY" "$ROOT/viewer/viewer.py" --host "$JETSON_IP" --http-port "$HTTP_PORT" --csv "$LOG/poses.csv" \
+$PY "$ROOT/viewer/viewer.py" --host "$JETSON_IP" --http-port "$HTTP_PORT" --csv "$LOG/poses.csv" \
     --stats-json "$LOG/viewer_stats.json" > "$LOG/viewer.log" 2>&1 &
 VPID=$!
 

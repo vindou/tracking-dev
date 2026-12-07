@@ -7,7 +7,7 @@ JETSON=${JETSON:-jetson}
 IP=${JETSON_IP:-192.168.55.1}
 JH=${JETSON_HOME:-$(ssh "$JETSON" 'echo $HOME')}   # Jetson home (absolute; ~ would expand on the Mac)
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-PY=$ROOT/.venv/bin/python
+PY="uv run --project $ROOT python"
 VIEWER=$ROOT/viewer/viewer.py
 MLOG=$ROOT/tracker/logs
 TESTS=${*:-link pause nobridge kill long}
@@ -30,7 +30,7 @@ start_bg() {   # start_bg DIR NAME COMMAND...  (on the Jetson, in the background
 }
 stop_bg() { jet "kill -$2 \$(cat $1/$3.pid) 2>/dev/null; for i in \$(seq 1 100); do kill -0 \$(cat $1/$3.pid) 2>/dev/null || break; sleep 0.1; done"; }
 viewer() {   # viewer MDIR DURATION [extra]
-    "$PY" "$VIEWER" --host "$IP" --http-port 8090 --duration "$2" --csv "$1/viewer_poses.csv" --stats-json "$1/viewer_stats.json" > "$1/viewer.log" 2>&1
+    $PY "$VIEWER" --host "$IP" --http-port 8090 --duration "$2" --csv "$1/viewer_poses.csv" --stats-json "$1/viewer_stats.json" > "$1/viewer.log" 2>&1
 }
 fetch() { scp -q "$JETSON:$1/*" "$2/" 2>/dev/null; }
 

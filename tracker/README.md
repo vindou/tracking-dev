@@ -32,13 +32,9 @@ From the Mac: `tracker/tools/sync_to_jetson.sh [normal] [tsan] [asan]` copies `t
 The Mac builds the tests and the offline tools (`cmake -S tracker -B tracker/build-mac -G Ninja && ninja -C tracker/build-mac`);
 the live programs (signals, Linux thread names) are built on Linux only.
 
-Python (Mac): a virtual environment in the repository (`.venv/`, ignored by git) with the five permitted packages:
-
-```
-python3 -m venv .venv && .venv/bin/pip install viser numpy trimesh cascadio open3d
-```
-
-`viewer/requirements.txt` lists what the viewer needs (viser, numpy, trimesh).
+Python (Mac): managed by uv from `pyproject.toml` and `uv.lock` in the repository root (`uv sync`, then
+`uv run python ...`; see the README there). The tracker tools and the viewer use viser, numpy, trimesh, cascadio and
+open3d.
 
 ## Programs
 
@@ -69,13 +65,13 @@ build/trk_tracker --config config/tracker.json                       # Ctrl-C / 
 build/trk_bridge --config config/tracker.json                        # listens on 192.168.55.1:9870
 ```
 
-Mac: `.venv/bin/python viewer/viewer.py --host 192.168.55.1` and open http://localhost:8080.
+Mac: `uv run python viewer/viewer.py --host 192.168.55.1` and open http://localhost:8080.
 
 ## Demo procedure
 
 Manual steps are marked **(manual)**.
 
-1. Build on the Jetson (above). Make the models on the Mac once: `.venv/bin/python tracker/tools/make_model.py` and
+1. Build on the Jetson (above). Make the models on the Mac once: `uv run python tracker/tools/make_model.py` and
    `... make_model.py --rig assets/test_rig_main_assem.step`, then `tracker/tools/sync_to_jetson.sh`.
 2. Start the capture program on the Jetson: `~/capture/build/d435_capture --config ~/capture/capture.conf &`.
 3. **Camera identification (manual, once per rig set-up).** `build/trk_camid --config config/tracker.json --write`.

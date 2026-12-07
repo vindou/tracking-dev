@@ -308,24 +308,24 @@ Models and data are not in git: `flow/runs/flow/model.pt` (flow), `flow/runs/ver
 ## Run
 
 ```
-.venv/bin/python -m flow.tests
-.venv/bin/python -m flow.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
-.venv/bin/python -m flow.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
-.venv/bin/python -m flow.train --make-table                           # closest-point table (needs open3d)
+uv run python -m flow.tests
+uv run python -m flow.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
+uv run python -m flow.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
+uv run python -m flow.train --make-table                           # closest-point table (needs open3d)
 # on the GPU machine (data and table copied there; see tracker/MACHINE_CHANGES.md); FLOW_GPU_GB=7 limits the memory
 python -m flow.train --run flow/runs/flow                             # 30,000 steps of 256; 47 steps/s on an RTX 4090
 python -m flow.verifier --flow flow/runs/flow/model.pt --run flow/runs/verifier      # 15,000 steps, about 35 min
 # on the Mac
-.venv/bin/python -m flow.evaluate --eval flow/data/eval_demo          # proposals (about 50 min on an M2), tracker runs, table
-.venv/bin/python -m flow.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
-.venv/bin/python -m flow.demo                                         # http://localhost:8090
+uv run python -m flow.evaluate --eval flow/data/eval_demo          # proposals (about 50 min on an M2), tracker runs, table
+uv run python -m flow.compare flow/data/eval_A flow/data/eval_B    # paired comparison, first folder = reference
+uv run python -m flow.demo                                         # http://localhost:8090
 # Jetson (ssh jetson): graphs, engines, then the evaluation set through the engines
-.venv/bin/python -m flow.export --deploy --act tanh_gelu --out flow/runs/export_NAME   # the graphs of trk_flow (--stage1-steps, --pose-steps, --refine-steps: other sets)
+uv run python -m flow.export --deploy --act tanh_gelu --out flow/runs/export_NAME   # the graphs of trk_flow (--stage1-steps, --pose-steps, --refine-steps: other sets)
 flow/jetson_deploy.sh start NAME                                      # ~/flow_probe/NAME: engines and deploy.tsv (detached, 20 min)
 # the deployed folder ~/flow_probe/p2rf3 was put together from the engines of three such exports (tanh2, p2, rf3; tracker/MACHINE_CHANGES.md)
 # live path: tracker and inference process on the Jetson
 tracker/tools/sync_to_jetson.sh && flow/live/build_jetson.sh          # ~/tracker/build, ~/flow_live/build/trk_flow
-flow/live_test.sh 8 0 "hints nohints" && .venv/bin/python -m flow.live_eval    # 200 scenes with and without hints, about 20 min
+flow/live_test.sh 8 0 "hints nohints" && uv run python -m flow.live_eval    # 200 scenes with and without hints, about 20 min
 # by hand on the Jetson, next to d435_capture and trk_tracker:
 #   ~/flow_live/build/trk_flow --config ~/tracker/config/tracker.json --engines ~/flow_probe/p2rf3
 ```

@@ -2,6 +2,7 @@
 # Proposals on the GPU machine, tracker evaluation here.   flow/remote_eval.sh NAME [EVAL_SET] ["ARGS of flow.propose"]
 # NAME: folder flow/data/eval_NAME on both machines (hints and results); EVAL_SET: scenes folder under flow/data
 # (default eval2). The model, verifier and table are those under ~/tracking-flow on the GPU machine.
+# The GPU machine has its own virtual environment (~/tracking-flow/.venv, tracker/MACHINE_CHANGES.md); here: uv.
 # SKIP_REMOTE=1: the proposals are already there; only copy them and run the tracker.
 set -e
 cd "$(dirname "$0")/.."
@@ -12,4 +13,4 @@ try() { for i in 1 2 3 4 5 6; do "$@" && return 0; sleep 8; done; return 1; }
 mkdir -p flow/data/eval_$NAME
 for f in scenes.bin meta.npz baseline.csv; do ln -sf ../$SET/$f flow/data/eval_$NAME/$f; done
 try scp -q $H:tracking-flow/flow/data/eval_$NAME/hints.bin $H:tracking-flow/flow/data/eval_$NAME/flow.npz flow/data/eval_$NAME/
-.venv/bin/python -m flow.evaluate --eval flow/data/eval_$NAME --skip-propose | tail -n 8
+uv run python -m flow.evaluate --eval flow/data/eval_$NAME --skip-propose | tail -n 8

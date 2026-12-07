@@ -13,9 +13,9 @@ Jetson: d435_capture -> trk_tracker -> trk_bridge  ==USB network==>  Mac: viewer
    `ssh jetson` must work from the Mac without a password prompt (the script uses SSH).
 2. **Python on the Mac.** In the repository root:
    ```
-   python3 -m venv .venv
-   .venv/bin/pip install -r viewer/requirements.txt
+   uv sync
    ```
+   (uv: https://docs.astral.sh/uv/; the packages are listed in `pyproject.toml`, see the README in the repository root.)
 3. **Programs on the Jetson.** If `~/capture/build/d435_capture`, `~/tracker/build/trk_tracker` and
    `~/tracker/build/trk_bridge` exist, skip this. Otherwise, from the Mac:
    ```
@@ -23,8 +23,8 @@ Jetson: d435_capture -> trk_tracker -> trk_bridge  ==USB network==>  Mac: viewer
    ```
 4. **Models.** `models/test_object.stl`, `models/test_object.model` and `models/rig.stl` must exist. To make them again:
    ```
-   .venv/bin/python tracker/tools/make_model.py --step assets/test_object.step --out models
-   .venv/bin/python tracker/tools/make_model.py --rig assets/test_rig_main_assem.step --out models
+   uv run python tracker/tools/make_model.py --step assets/test_object.step --out models
+   uv run python tracker/tools/make_model.py --rig assets/test_rig_main_assem.step --out models
    ```
 
 ## Run

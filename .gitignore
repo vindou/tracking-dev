@@ -67,7 +67,7 @@ vcpkg_installed/
 Testing/
 .cache/
 
-# tracker: Python virtual environment and third-party downloads
+# Python environment (made by uv sync from pyproject.toml and uv.lock) and third-party downloads
 .venv/
 third_party_src/
 

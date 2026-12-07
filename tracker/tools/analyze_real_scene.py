@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Analysis of a real pair (Mac; numpy, open3d, Pillow from the venv): depth images as pictures, points per camera in
+"""Analysis of a real pair (Mac; numpy, open3d, Pillow from the uv environment): depth images as pictures, points per camera in
 the work volume, and the agreement of the two cameras' scenes under other camera-frame assumptions.
     analyze_real_scene.py CLOUD_CSV OUTDIR      (CLOUD_CSV from trk_clouddump --stride 1)"""
 import os, sys

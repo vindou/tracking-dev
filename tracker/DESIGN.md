@@ -30,7 +30,7 @@ camera transforms; object frame = frame of `test_object.step`; output pose = `T_
 | `tracker/src/apps/` | `trk_tracker`, `trk_bridge`, tools T2 (`trk_synth`), T3 (`trk_record`, `trk_replay`), T4 (`trk_camid`), T5 (`trk_calib`), T6 (`trk_bgmap`) |
 | `tracker/tests/` | unit, synthetic and acceptance tests |
 | `tracker/tools/` | `make_model.py` (T1, Mac), `icp_reference.py` (Open3D reference, Mac) |
-| `viewer/` | `viewer.py`, `requirements.txt`, `demo.sh` |
+| `viewer/` | `viewer.py`, `demo.sh` (Python packages: `pyproject.toml` in the repository root) |
 | `models/` | STL and model files from T1 |
 
 The tracker links `capture_core` (built from `capture/` without changes) for the pair-buffer attach, reattach and
