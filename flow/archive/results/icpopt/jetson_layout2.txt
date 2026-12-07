@@ -1,0 +1,20 @@
+us/ICP: time in the ICP call; iter, passes, search: iterations, correspondence passes and nearest-neighbour searches per call; kept%: share of the queries answered without a search (cache); solve ms: median of the solver stage of a cycle
+
+hint trials (the cycle that tries the hypotheses of a scene; solve ms over the cycles accepted from a hypothesis)
+  variant                      us/ICP          iter passes  search kept%   solve ms   correct/wrong/none   against table+simd
+  table+simd                    644.3  1.00x  14.19  17.18    4295   0.0      0.678    702 / 23 /  75      identical
+  table+exact_simd              594.5  1.08x  14.19  17.18    3795   0.0      0.629    702 / 23 /  75      identical
+  table+exact_simd+coords       572.7  1.13x  14.19  17.18    3795   0.0      0.616    702 / 23 /  75      identical
+  table+exact_simd+coords+gather    574.7  1.12x  14.19  17.18    3795   0.0      0.631    702 / 23 /  75      identical
+
+one search round without time slicing (solve ms: the whole round)
+  variant                      us/ICP          iter passes  search kept%   solve ms   correct/wrong/none   against table+simd
+  table+simd                    706.7  1.00x  17.06  19.11    4777   0.0     58.017      3 /  0 /   1      identical
+  table+exact_simd              679.4  1.04x  17.06  19.11    4514   0.0     56.011      3 /  0 /   1      identical
+
+track state on synthetic sequences: the ICP of every cycle
+  variant                      us/ICP          iter passes  search kept%   solve ms median / 99 %   valid / cycles, not in track   error mm, deg (median / 99 %)
+  table+simd                    372.3  1.00x   3.77   6.77    2370   0.0     0.380 /  0.462        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+exact_simd              298.6  1.25x   3.77   6.77    1670   0.0     0.307 /  0.385        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+exact_simd+coords       306.2  1.22x   3.77   6.77    1670   0.0     0.312 /  0.397        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664
+  table+exact_simd+coords+gather    302.6  1.23x   3.77   6.77    1670   0.0     0.308 /  0.405        2152 / 2160,   4          0.202 / 0.579, 0.259 / 0.664

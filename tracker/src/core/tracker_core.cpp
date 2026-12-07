@@ -1,4 +1,5 @@
 #include "tracker_core.hpp"
+#include "cloud_points.hpp"
 
 #include "../common/prof.hpp"
 
@@ -13,6 +14,8 @@
 namespace trk {
 
 using open3d::pipelines::registration::ICPConvergenceCriteria;
+using open3d::pipelines::registration::ICPOptions;
+using open3d::pipelines::registration::ICPStats;
 using open3d::pipelines::registration::ICPWorkspace;
 using open3d::pipelines::registration::RegistrationICPPrealloc;
 using open3d::pipelines::registration::RegistrationResultPrealloc;
@@ -53,16 +56,34 @@ bool TrackerCore::init(const TrackerConfig& cfg, std::string& err) {
     spts_.assign(std::size_t(maxs), Eigen::Vector3d::Zero());
     scam_.resize(std::size_t(maxs));
     sidx_.resize(std::size_t(maxs));
+    skeys_.resize(std::size_t(maxs));
+    spts2_.resize(std::size_t(maxs));
+    scam2_.resize(std::size_t(maxs));
+    sidx2_.resize(std::size_t(maxs));
     fflag_.resize(std::size_t(maxp));
     ws_.Reserve(std::size_t(maxs));
     // correspondence search of every ICP run (config icp.correspondence_search)
     const int search = cfg.corr_search == "bounded" ? ICPWorkspace::kBounded : cfg.corr_search == "table" ? ICPWorkspace::kTable :
                        cfg.corr_search == "table_exact" ? ICPWorkspace::kTableExact : ICPWorkspace::kKDTree;
+    const double max_distance = *std::max_element(cfg.distances.begin(), cfg.distances.end());
+    // the spacing of the model's points: the cell of the table if none is configured, and the scale of "a small update"
+    const double spacing = open3d::geometry::ClosestTable::AutoCell(target_, *tree_, max_distance);
     if (search == ICPWorkspace::kTable || search == ICPWorkspace::kTableExact)
-        table_.Build(target_, *tree_, cfg.table_cell, *std::max_element(cfg.distances.begin(), cfg.distances.end()),
-                     search == ICPWorkspace::kTableExact);
+        table_.Build(target_, *tree_, cfg.table_cell > 0.0 ? cfg.table_cell : spacing, max_distance, search == ICPWorkspace::kTableExact,
+                     cfg.icp_cache, cfg.icp_list_coords && !cfg.icp_cache);
+    ICPOptions opt;
+    opt.reuse_stages = cfg.icp_reuse_stages;
+    opt.cache = cfg.icp_cache;
+    opt.lowlevel = cfg.icp_lowlevel;
+    opt.simd = cfg.icp_simd;
+    opt.gather = cfg.icp_gather;
+    opt.anderson = cfg.icp_anderson;
+    opt.start_min_fitness = cfg.min_inlier_ratio;
+    opt.length = model_.radius > 0 ? model_.radius : 0.05;
+    opt.cert_step = 0.25 * spacing;
     ws_.search = search;
     ws_.table = &table_;
+    ws_.opt = opt;
     // hint trials in parallel (config hints.threads): one workspace and one point buffer per worker
     const int ht = std::max(1, std::min(cfg.hint_threads, 8));
     hw_.clear();
@@ -71,7 +92,11 @@ bool TrackerCore::init(const TrackerConfig& cfg, std::string& err) {
         w.ws.Reserve(std::size_t(maxs));
         w.ws.search = search;
         w.ws.table = &table_;
+        w.ws.opt = opt;
         w.pts.assign(std::size_t(maxs), Eigen::Vector3d::Zero());
+        w.tmp.assign(std::size_t(maxp), 0);
+        w.keys.assign(std::size_t(maxs), 0);
+        w.pts2.assign(std::size_t(maxs), Eigen::Vector3d::Zero());
     }
     for (auto& v : hint_inlier_) v.assign(ht > 1 ? std::size_t(maxs) : 0, 0);
     pool_.start(ht);
@@ -84,6 +109,10 @@ bool TrackerCore::init(const TrackerConfig& cfg, std::string& err) {
     gcount_.assign(std::size_t(gx_) * gy_ * gz_, 0);
     glabel_.assign(gcount_.size(), -1);
     gqueue_.assign(gcount_.size(), 0);
+    gstart_.assign(gcount_.size() + 1, 0);
+    gsum_.assign(gcount_.size(), 0);
+    gidx_.assign(std::size_t(maxp), 0);
+    gtmp_.assign(std::size_t(maxp), 0);
     if (!cfg.background_map.empty() && !bg_.load(cfg.background_map, err)) return false;
     for (int c = 0; c < 2; c++) {
         cams_[c].name = cfg.cam_name[c];
@@ -140,6 +169,78 @@ void TrackerCore::reset_to_search() {
     of_.reset();
     rejected_in_row_ = 0;
     search_idx_ = 0;
+}
+
+ICPStats TrackerCore::icp_stats(int kind) const {
+    ICPStats st = ws_.stats[kind];
+    for (const auto& w : hw_) st.add(w.ws.stats[kind]);
+    return st;
+}
+
+void TrackerCore::reset_icp_stats() {
+    for (ICPStats& s : ws_.stats) s = ICPStats();
+    for (auto& w : hw_)
+        for (ICPStats& s : w.ws.stats) s = ICPStats();
+}
+
+RegistrationResultPrealloc TrackerCore::icp(ICPWorkspace& ws, const Eigen::Vector3d* pts, int n, const double* distances, int nd,
+                                            const Mat4& init, const ICPConvergenceCriteria& crit, bool adaptive, int kind) const {
+    ws.opt.adaptive_start = adaptive;
+    ws.slot = kind;
+    return RegistrationICPPrealloc(pts, std::size_t(n), target_, *tree_, distances, nd, init, kptr_, crit, ws);
+}
+
+// The filtered points by cell of the search grid (4 cm cells over the work volume): gidx_[gstart_[q] .. gstart_[q + 1])
+// are the points of cell q in ascending order.
+void TrackerCore::build_scene_index() {
+    if (index_valid_) return;
+    TRK_PROF(kIndex);
+    const Vec3 o = cfg_.work_volume.min;
+    auto cell = [&](const Vec3& p) {
+        const int ix = std::min(gx_ - 1, std::max(0, int((p.x() - o.x()) / 0.04)));
+        const int iy = std::min(gy_ - 1, std::max(0, int((p.y() - o.y()) / 0.04)));
+        const int iz = std::min(gz_ - 1, std::max(0, int((p.z() - o.z()) / 0.04)));
+        return (ix * gy_ + iy) * gz_ + iz;
+    };
+    std::fill(gstart_.begin(), gstart_.end(), 0);
+    for (int i = 0; i < nf_; i++) {
+        const int q = cell(fpts_[std::size_t(i)]);
+        gtmp_[std::size_t(i)] = q;
+        gstart_[std::size_t(q) + 1]++;
+    }
+    for (std::size_t q = 0; q + 1 < gstart_.size(); q++) gstart_[q + 1] += gstart_[q];
+    for (int i = 0; i < nf_; i++) {          // gstart_[q] moves to the end of cell q while it is filled
+        const std::size_t q = std::size_t(gtmp_[std::size_t(i)]);
+        gidx_[std::size_t(gstart_[q]++)] = i;
+    }
+    for (std::size_t q = gstart_.size() - 1; q > 0; q--) gstart_[q] = gstart_[q - 1];
+    gstart_[0] = 0;
+    index_valid_ = true;
+}
+
+int TrackerCore::gather_box(const Vec3& lo, const Vec3& hi, int* out) const {
+    const Vec3 o = cfg_.work_volume.min;
+    auto clampi = [](int v, int n) { return std::min(n - 1, std::max(0, v)); };
+    const int x0 = clampi(int((lo.x() - o.x()) / 0.04), gx_), x1 = clampi(int((hi.x() - o.x()) / 0.04), gx_);
+    const int y0 = clampi(int((lo.y() - o.y()) / 0.04), gy_), y1 = clampi(int((hi.y() - o.y()) / 0.04), gy_);
+    const int z0 = clampi(int((lo.z() - o.z()) / 0.04), gz_), z1 = clampi(int((hi.z() - o.z()) / 0.04), gz_);
+    int n = 0;
+    for (int ix = x0; ix <= x1; ix++)
+        for (int iy = y0; iy <= y1; iy++) {
+            const std::size_t q0 = std::size_t((ix * gy_ + iy) * gz_ + z0), q1 = std::size_t((ix * gy_ + iy) * gz_ + z1);
+            for (int32_t k = gstart_[q0]; k < gstart_[q1 + 1]; k++) out[n++] = gidx_[std::size_t(k)];
+        }
+    return n;
+}
+
+int TrackerCore::gather_near(const Vec3& c, double radius, int* out) const {
+    const int n = gather_box(c - Vec3::Constant(radius), c + Vec3::Constant(radius), out);
+    const double r2 = radius * radius;
+    int m = 0;
+    for (int k = 0; k < n; k++)
+        if ((fpts_[std::size_t(out[k])] - c).squaredNorm() <= r2) out[m++] = out[k];
+    std::sort(out, out + m);
+    return m;
 }
 
 void TrackerCore::force_track(const Mat4& T) {
@@ -212,22 +313,11 @@ int TrackerCore::build_cloud(const uint16_t* const img[2]) {
         const double area = double(r.u1 - r.u0 + 1) * double(r.v1 - r.v0 + 1);
         const int per_cam = state_ == kStateSearch ? cfg_.max_points_per_camera_search : cfg_.max_points_per_camera;
         const int n = std::max(1, int(std::ceil(std::sqrt(area / double(per_cam)))));
-        const Mat3 R = cam.T_rig_cam.block<3, 3>(0, 0);
-        const Vec3 t = cam.T_rig_cam.block<3, 1>(0, 3);
-        const int start = npts_;
-        for (int v = r.v0; v <= r.v1 && npts_ < cap; v += n) {
-            const uint16_t* row = img[c] + std::size_t(v) * std::size_t(cam.width);
-            for (int u = r.u0; u <= r.u1; u += n) {
-                const uint16_t d = row[u];
-                if (!d) continue;
-                const double z = d * cam.depth_scale;
-                if (z < cfg_.min_depth || z > cfg_.max_depth) continue;
-                pts_[std::size_t(npts_)] = R * cam.backproject(u, v, z) + t;
-                pcam_[std::size_t(npts_)] = uint8_t(c);
-                if (++npts_ >= cap || npts_ - start >= per_cam) break;
-            }
-            if (npts_ - start >= per_cam) break;
-        }
+        const int got = backproject_crop(cam, img[c], r.u0, r.v0, r.u1, r.v1, n, cfg_.min_depth, cfg_.max_depth,
+                                         std::min(per_cam, cap - npts_), cfg_.cloud_fold ? kFolded : kPlain,
+                                         pts_.data() + npts_);
+        std::fill_n(pcam_.begin() + npts_, got, uint8_t(c));
+        npts_ += got;
     }
     return npts_;
 }
@@ -276,6 +366,7 @@ int TrackerCore::select_solver_points(int max_points) {
         }
         ns_ = max_points;
     }
+    if (cfg_.icp_sort_points) sort_solver_points();
     return ns_;
 }
 
@@ -310,6 +401,26 @@ double TrackerCore::visibility(const Mat4& T_rig_obj, int& checked) const {
 int TrackerCore::select_points_near(const Vec3& c, double radius, int max_points) {
     TRK_PROF(kSelect);
     const double r2 = radius * radius;
+    if (index_valid_) {          // the same points from the grid: those within the radius in ascending order, thinned as below
+        const int cnt = gather_near(c, radius, gtmp_.data());
+        max_points = std::min<int>(max_points, int(spts_.size()));
+        const double step = cnt > max_points ? double(cnt) / double(max_points) : 1.0;
+        int out = 0;
+        double next = 0;
+        for (int k = 0; k < cnt && out < max_points; k++) {
+            if (double(k) + 1e-9 >= next) {
+                const int i = gtmp_[std::size_t(k)];
+                spts_[std::size_t(out)] = fpts_[std::size_t(i)];
+                scam_[std::size_t(out)] = fcam_[std::size_t(i)];
+                sidx_[std::size_t(out)] = i;
+                out++;
+                next += step;
+            }
+        }
+        ns_ = out;
+        if (cfg_.icp_sort_points) sort_solver_points();
+        return ns_;
+    }
     int cnt = 0;
     for (int i = 0; i < nf_; i++) cnt += (fpts_[std::size_t(i)] - c).squaredNorm() <= r2;
     max_points = std::min<int>(max_points, int(spts_.size()));
@@ -327,7 +438,43 @@ int TrackerCore::select_points_near(const Vec3& c, double radius, int max_points
         }
     }
     ns_ = out;
+    if (cfg_.icp_sort_points) sort_solver_points();
     return ns_;
+}
+
+// icp.sort_points: for each point its place on a Z-order curve (cells of 4 mm from the lowest corner, 10 bits an axis)
+// with its index below it; sorted, the low half is the order in which neighbours in space follow each other.
+static void curve_order(const Eigen::Vector3d* p, int n, uint64_t* keys) {
+    if (n <= 0) return;
+    Eigen::Vector3d lo = p[0];
+    for (int i = 1; i < n; i++) lo = lo.cwiseMin(p[i]);
+    auto spread = [](uint64_t v) {
+        v &= 0x3ff;
+        v = (v | (v << 16)) & 0x30000ff;
+        v = (v | (v << 8)) & 0x300f00f;
+        v = (v | (v << 4)) & 0x30c30c3;
+        v = (v | (v << 2)) & 0x9249249;
+        return v;
+    };
+    for (int i = 0; i < n; i++) {
+        const Eigen::Vector3d d = (p[i] - lo) * 250.0;
+        const uint64_t x = uint64_t(std::min(1023.0, d.x())), y = uint64_t(std::min(1023.0, d.y())), z = uint64_t(std::min(1023.0, d.z()));
+        keys[i] = ((spread(x) | (spread(y) << 1) | (spread(z) << 2)) << 32) | uint64_t(i);
+    }
+    std::sort(keys, keys + n);
+}
+
+void TrackerCore::sort_solver_points() {
+    curve_order(spts_.data(), ns_, skeys_.data());
+    for (int i = 0; i < ns_; i++) {
+        const std::size_t j = std::size_t(skeys_[std::size_t(i)] & 0xffffffffu);
+        spts2_[std::size_t(i)] = spts_[j];
+        scam2_[std::size_t(i)] = scam_[j];
+        sidx2_[std::size_t(i)] = sidx_[j];
+    }
+    std::copy(spts2_.begin(), spts2_.begin() + ns_, spts_.begin());
+    std::copy(scam2_.begin(), scam2_.begin() + ns_, scam_.begin());
+    std::copy(sidx2_.begin(), sidx2_.begin() + ns_, sidx_.begin());
 }
 
 // Search start positions: connected components of occupied 4 cm cells; components whose size fits the object
@@ -344,9 +491,15 @@ int TrackerCore::find_search_centers() {
         const int iz = std::min(gz_ - 1, std::max(0, int((p.z() - o.z()) / 0.04)));
         return (ix * gy_ + iy) * gz_ + iz;
     };
-    for (int i = 0; i < nf_; i++) {
-        uint16_t& c = gcount_[std::size_t(cell(fpts_[std::size_t(i)]))];
-        if (c < 65535) c++;
+    const bool indexed = cfg_.scene_index;
+    if (indexed) {
+        build_scene_index();
+        for (std::size_t q = 0; q < gcount_.size(); q++) gcount_[q] = uint16_t(std::min(65535, gstart_[q + 1] - gstart_[q]));
+    } else {
+        for (int i = 0; i < nf_; i++) {
+            uint16_t& c = gcount_[std::size_t(cell(fpts_[std::size_t(i)]))];
+            if (c < 65535) c++;
+        }
     }
     struct Comp { int cells; long points; Vec3 lo, hi; };
     Comp comps[64];
@@ -397,10 +550,35 @@ int TrackerCore::find_search_centers() {
         used[best] = true;
         Vec3 c = Vec3::Zero();
         long n = 0;
-        for (int i = 0; i < nf_; i++)
-            if (glabel_[std::size_t(cell(fpts_[std::size_t(i)]))] == best) { c += fpts_[std::size_t(i)]; n++; }
+        if (indexed) {           // the points of the component's cells, summed in the order of the loop below
+            int m = 0;
+            for (std::size_t q = 0; q < gcount_.size(); q++)
+                if (glabel_[q] == best)
+                    for (int32_t k = gstart_[q]; k < gstart_[q + 1]; k++) gtmp_[std::size_t(m++)] = gidx_[std::size_t(k)];
+            std::sort(gtmp_.begin(), gtmp_.begin() + m);
+            for (int k = 0; k < m; k++) c += fpts_[std::size_t(gtmp_[std::size_t(k)])];
+            n = m;
+        } else {
+            for (int i = 0; i < nf_; i++)
+                if (glabel_[std::size_t(cell(fpts_[std::size_t(i)]))] == best) { c += fpts_[std::size_t(i)]; n++; }
+        }
         cand[ncand++] = c / double(std::max<long>(1, n));
     }
+    if (indexed)                 // the 27-cell sums do not change during the loop below
+        for (int q = 0; q < int(gcount_.size()); q++) {
+            gsum_[std::size_t(q)] = 0;
+            if (gcount_[std::size_t(q)] < 3) continue;
+            const int ix = q / (gy_ * gz_), iy = (q / gz_) % gy_, iz = q % gz_;
+            int32_t sum = 0;
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dz = -1; dz <= 1; dz++) {
+                        const int jx = ix + dx, jy = iy + dy, jz = iz + dz;
+                        if (jx < 0 || jy < 0 || jz < 0 || jx >= gx_ || jy >= gy_ || jz >= gz_) continue;
+                        sum += gcount_[std::size_t((jx * gy_ + jy) * gz_ + jz)];
+                    }
+            gsum_[std::size_t(q)] = sum;
+        }
     while (ncand < kMaxCand) {
         int best = -1;
         long best_sum = 0;
@@ -412,13 +590,17 @@ int TrackerCore::find_search_centers() {
             for (int k = 0; k < ncand && !near; k++) near = (cand[k] - cc).cwiseAbs().maxCoeff() < 0.12;
             if (near) continue;
             long sum = 0;
-            for (int dx = -1; dx <= 1; dx++)
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dz = -1; dz <= 1; dz++) {
-                        const int jx = ix + dx, jy = iy + dy, jz = iz + dz;
-                        if (jx < 0 || jy < 0 || jz < 0 || jx >= gx_ || jy >= gy_ || jz >= gz_) continue;
-                        sum += gcount_[std::size_t((jx * gy_ + jy) * gz_ + jz)];
-                    }
+            if (indexed) {
+                sum = gsum_[std::size_t(q)];
+            } else {
+                for (int dx = -1; dx <= 1; dx++)
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dz = -1; dz <= 1; dz++) {
+                            const int jx = ix + dx, jy = iy + dy, jz = iz + dz;
+                            if (jx < 0 || jy < 0 || jz < 0 || jx >= gx_ || jy >= gy_ || jz >= gz_) continue;
+                            sum += gcount_[std::size_t((jx * gy_ + jy) * gz_ + jz)];
+                        }
+            }
             if (sum > best_sum) { best_sum = sum; best = q; }
         }
         if (best < 0 || best_sum < cfg_.min_points) break;
@@ -426,8 +608,17 @@ int TrackerCore::find_search_centers() {
         const Vec3 cc = o + (Vec3(ix, iy, iz) + Vec3::Constant(0.5)) * 0.04;
         Vec3 c = Vec3::Zero();
         long n = 0;
-        for (int i = 0; i < nf_; i++)
-            if ((fpts_[std::size_t(i)] - cc).cwiseAbs().maxCoeff() <= 0.06) { c += fpts_[std::size_t(i)]; n++; }
+        if (indexed) {
+            int m = gather_box(cc - Vec3::Constant(0.06), cc + Vec3::Constant(0.06), gtmp_.data());
+            std::sort(gtmp_.begin(), gtmp_.begin() + m);
+            for (int k = 0; k < m; k++) {
+                const Vec3& p = fpts_[std::size_t(gtmp_[std::size_t(k)])];
+                if ((p - cc).cwiseAbs().maxCoeff() <= 0.06) { c += p; n++; }
+            }
+        } else {
+            for (int i = 0; i < nf_; i++)
+                if ((fpts_[std::size_t(i)] - cc).cwiseAbs().maxCoeff() <= 0.06) { c += fpts_[std::size_t(i)]; n++; }
+        }
         cand[ncand++] = n ? Vec3(c / double(n)) : cc;
     }
     // Rank: the object is in view of both cameras, so score = min(points of A, points of B) within reach of the
@@ -437,8 +628,17 @@ int TrackerCore::find_search_centers() {
     long score[kMaxCand], total[kMaxCand];
     for (int k = 0; k < ncand; k++) {
         long na = 0, nb = 0;
-        for (int i = 0; i < nf_; i++)
-            if ((fpts_[std::size_t(i)] - cand[k]).squaredNorm() <= r2) (fcam_[std::size_t(i)] ? nb : na)++;
+        if (indexed) {
+            const double rr = model_.radius + 0.02;
+            const int m = gather_box(cand[k] - Vec3::Constant(rr), cand[k] + Vec3::Constant(rr), gtmp_.data());
+            for (int j = 0; j < m; j++) {
+                const std::size_t i = std::size_t(gtmp_[std::size_t(j)]);
+                if ((fpts_[i] - cand[k]).squaredNorm() <= r2) (fcam_[i] ? nb : na)++;
+            }
+        } else {
+            for (int i = 0; i < nf_; i++)
+                if ((fpts_[std::size_t(i)] - cand[k]).squaredNorm() <= r2) (fcam_[std::size_t(i)] ? nb : na)++;
+        }
         score[k] = std::min(na, nb);
         total[k] = na + nb;
     }
@@ -562,9 +762,8 @@ bool TrackerCore::search_step(int64_t t_start, PoseRecord& pose) {
     auto refine = [&](const Candidate& cd) {
         use_center(cd.center);
         if (ns_ < cfg_.min_points) return -1.0;
-        const RegistrationResultPrealloc r = RegistrationICPPrealloc(
-                spts_.data(), std::size_t(ns_), target_, *tree_, cfg_.distances.data(), int(cfg_.distances.size()),
-                cd.T_obj_rig, kptr_, crit, ws_);
+        const RegistrationResultPrealloc r = icp(ws_, spts_.data(), ns_, cfg_.distances.data(), int(cfg_.distances.size()),
+                                                 cd.T_obj_rig, crit, false, kIcpSearch);
         PoseRecord tmp;
         std::memset(&tmp, 0, sizeof tmp);
         evaluate(r, nullptr, tmp, false);
@@ -594,9 +793,7 @@ bool TrackerCore::search_step(int64_t t_start, PoseRecord& pose) {
             const Mat4 T_obj_rig = inverse_pose(make_pose(R, centers_[c] - R * model_.centroid));
             seg[j] = {T_obj_rig, 0.0, 1e9, 1.0, c};
             if (ns_ >= cfg_.min_points) {
-                const RegistrationResultPrealloc r =
-                        RegistrationICPPrealloc(spts_.data(), std::size_t(ns_), target_, *tree_, coarse, 2, T_obj_rig,
-                                                kptr_, crit_coarse, ws_);
+                const RegistrationResultPrealloc r = icp(ws_, spts_.data(), ns_, coarse, 2, T_obj_rig, crit_coarse, false, kIcpSearch);
                 int checked = 0;
                 const double viol = visibility(inverse_pose(r.transformation), checked);
                 seg[j] = {r.transformation, r.fitness, r.inlier_rmse, checked ? viol : 1.0, c};
@@ -635,7 +832,7 @@ bool TrackerCore::search_step(int64_t t_start, PoseRecord& pose) {
 }
 
 void TrackerCore::set_hints(const Mat4* T_rig_obj, int n, bool in_order) {
-    hints_in_order_ = in_order;
+    hints_in_order_ = in_order || cfg_.hint_accept == "first";
     n_hints_ = std::max(0, std::min(n, int(kMaxHints)));
     for (int i = 0; i < n_hints_; i++) hints_[i] = T_rig_obj[i];
 }
@@ -643,8 +840,22 @@ void TrackerCore::set_hints(const Mat4* T_rig_obj, int n, bool in_order) {
 // External pose hypotheses (flow module): full ICP from each on the points near its position, the fit check of the
 // search (no jump test); the best passing one (fitness minus free-space violations, then RMSE) is accepted.
 // The points select_points_near() would put into spts_, written to out (no other state touched).
-int TrackerCore::select_near_into(const Vec3& c, double radius, int max_points, Eigen::Vector3d* out) const {
+int TrackerCore::select_near_into(const Vec3& c, double radius, int max_points, Eigen::Vector3d* out, int* tmp) const {
     const double r2 = radius * radius;
+    if (index_valid_) {
+        const int cnt = gather_near(c, radius, tmp);
+        max_points = std::min<int>(max_points, int(spts_.size()));
+        const double step = cnt > max_points ? double(cnt) / double(max_points) : 1.0;
+        int n = 0;
+        double next = 0;
+        for (int k = 0; k < cnt && n < max_points; k++) {
+            if (double(k) + 1e-9 >= next) {
+                out[n++] = fpts_[std::size_t(tmp[k])];
+                next += step;
+            }
+        }
+        return n;
+    }
     int cnt = 0;
     for (int i = 0; i < nf_; i++) cnt += (fpts_[std::size_t(i)] - c).squaredNorm() <= r2;
     max_points = std::min<int>(max_points, int(spts_.size()));
@@ -669,17 +880,32 @@ void TrackerCore::hint_job(int i, int worker) {
     out.c = c;
     out.ran = false;
     out.valid = false;
-    out.ns = select_near_into(c, model_.radius + 0.02, cfg_.solver_points_search, w.pts.data());
+    // hints.early_stop: a hint behind one that has passed cannot be chosen (they are taken in their order)
+    const bool stop = hints_in_order_ && cfg_.hint_early_stop;
+    if (stop && hint_stop_.load(std::memory_order_relaxed) < i) return;
+    out.ns = select_near_into(c, model_.radius + 0.02, cfg_.solver_points_search, w.pts.data(), w.tmp.data());
+    if (cfg_.icp_sort_points) {
+        curve_order(w.pts.data(), out.ns, w.keys.data());
+        for (int k = 0; k < out.ns; k++) w.pts2[std::size_t(k)] = w.pts[std::size_t(w.keys[std::size_t(k)] & 0xffffffffu)];
+        std::copy(w.pts2.begin(), w.pts2.begin() + out.ns, w.pts.begin());
+    }
     if (out.ns < cfg_.min_points) return;
     const ICPConvergenceCriteria crit(cfg_.rel_fitness, cfg_.rel_rmse, cfg_.max_iterations);
-    out.r = RegistrationICPPrealloc(w.pts.data(), std::size_t(out.ns), target_, *tree_, cfg_.distances.data(), int(cfg_.distances.size()),
-                                    inverse_pose(hints_[i]), kptr_, crit, w.ws);
+    w.ws.opt.stop = stop ? &hint_stop_ : nullptr;
+    w.ws.opt.rank = i;
+    out.r = icp(w.ws, w.pts.data(), out.ns, cfg_.distances.data(), int(cfg_.distances.size()), inverse_pose(hints_[i]), crit,
+                cfg_.hint_fast_path, kIcpHint);
+    if (out.r.cancelled) return;
     PoseRecord tmp;
     std::memset(&tmp, 0, sizeof tmp);
     evaluate_into(out.r, nullptr, tmp, false, out.ns, out.T);
     out.score = out.r.fitness - double(tmp.free_space_violation);
     out.valid = tmp.valid != 0;
     out.ran = true;
+    if (stop && out.valid) {
+        int cur = hint_stop_.load(std::memory_order_relaxed);
+        while (i < cur && !hint_stop_.compare_exchange_weak(cur, i, std::memory_order_relaxed)) {}
+    }
     std::copy(w.ws.inlier.begin(), w.ws.inlier.end(), hint_inlier_[i].begin());
 }
 
@@ -692,6 +918,8 @@ bool TrackerCore::try_hints_parallel(PoseRecord& pose) {
     n_hints_ = 0;
     hints_tried_ = 0;
     if (nf_ < cfg_.min_points) return false;
+    if (cfg_.scene_index && n >= kIndexMinHints) build_scene_index();   // one selection per hint and one at the end
+    hint_stop_.store(0x7fffffff, std::memory_order_relaxed);
     pool_.run(n, [](void* self, int job, int worker) { static_cast<TrackerCore*>(self)->hint_job(job, worker); }, this);
     bool have = false;
     double best_score = -1, best_rmse = 1e9;
@@ -730,6 +958,7 @@ bool TrackerCore::try_hints(PoseRecord& pose) {
     if (nf_ < cfg_.min_points) return false;
     const ICPConvergenceCriteria crit(cfg_.rel_fitness, cfg_.rel_rmse, cfg_.max_iterations);
     const double radius = model_.radius + 0.02;
+    if (cfg_.scene_index && n >= kIndexMinHints) build_scene_index();
     bool have = false;
     double best_score = -1, best_rmse = 1e9;
     Vec3 best_c = Vec3::Zero();
@@ -738,9 +967,8 @@ bool TrackerCore::try_hints(PoseRecord& pose) {
         select_points_near(c, radius, cfg_.solver_points_search);
         hints_tried_++;
         if (ns_ < cfg_.min_points) continue;
-        const RegistrationResultPrealloc r = RegistrationICPPrealloc(
-                spts_.data(), std::size_t(ns_), target_, *tree_, cfg_.distances.data(), int(cfg_.distances.size()),
-                inverse_pose(hints_[i]), kptr_, crit, ws_);
+        const RegistrationResultPrealloc r = icp(ws_, spts_.data(), ns_, cfg_.distances.data(), int(cfg_.distances.size()),
+                                                 inverse_pose(hints_[i]), crit, cfg_.hint_fast_path, kIcpHint);
         PoseRecord tmp;
         std::memset(&tmp, 0, sizeof tmp);
         evaluate(r, nullptr, tmp, false);
@@ -764,6 +992,7 @@ void TrackerCore::process(const cap::PairRecord& rec, const uint16_t* const img[
     const int64_t t0 = mono_ns();
     img_[0] = img[0];
     img_[1] = img[1];
+    index_valid_ = false;
     std::memset(&pose, 0, sizeof pose);
     pose.version = kPoseRecordVersion;
     pose.pair_seq = rec.pair_seq;
@@ -817,10 +1046,10 @@ void TrackerCore::process(const cap::PairRecord& rec, const uint16_t* const img[
     } else {
         select_solver_points(cfg_.solver_points_track);
         if (ns_ >= cfg_.min_points) {
-            const RegistrationResultPrealloc r = RegistrationICPPrealloc(
-                    spts_.data(), std::size_t(ns_), target_, *tree_, cfg_.distances.data(), int(cfg_.distances.size()),
-                    pred_obj_rig, kptr_,
-                    ICPConvergenceCriteria(cfg_.rel_fitness, cfg_.rel_rmse, cfg_.max_iterations), ws_);
+            const RegistrationResultPrealloc r = icp(
+                    ws_, spts_.data(), ns_, cfg_.distances.data(), int(cfg_.distances.size()), pred_obj_rig,
+                    ICPConvergenceCriteria(cfg_.rel_fitness, cfg_.rel_rmse, cfg_.max_iterations),
+                    state_ == kStateTrack && cfg_.icp_schedule == "by_state", kIcpTrack);
             icp_ran = true;
             t4 = mono_ns();
             evaluate(r, &pred, pose, true);

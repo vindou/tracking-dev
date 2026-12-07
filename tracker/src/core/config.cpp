@@ -86,6 +86,18 @@ bool load_tracker_config(const std::string& path, TrackerConfig& c, std::string&
     num(icp, "relative_rmse", c.rel_rmse);
     str(icp, "correspondence_search", c.corr_search);
     num(icp, "table_cell_m", c.table_cell);
+    auto flag = [](const Json& o, const char* k, bool& v) { if (o[k].type() == Json::Bool) v = o[k].boolean(); };
+    flag(icp, "reuse_between_stages", c.icp_reuse_stages);
+    flag(icp, "correspondence_cache", c.icp_cache);
+    flag(icp, "low_level", c.icp_lowlevel);
+    flag(icp, "simd", c.icp_simd);
+    flag(icp, "list_coordinates", c.icp_list_coords);
+    flag(icp, "gather", c.icp_gather);
+    flag(icp, "sort_points", c.icp_sort_points);
+    flag(icp, "anderson", c.icp_anderson);
+    str(icp, "schedule", c.icp_schedule);
+    flag(cl, "scene_index", c.scene_index);
+    flag(cl, "fold_backprojection", c.cloud_fold);
     const Json& fc = j["fit_check"];
     inum(fc, "min_points", c.min_points);
     num(fc, "max_rmse_m", c.max_rmse);
@@ -116,6 +128,9 @@ bool load_tracker_config(const std::string& path, TrackerConfig& c, std::string&
     str(hi, "buffer", c.hint_buffer);
     num(hi, "max_age_ms", c.hint_max_age_ms);
     inum(hi, "threads", c.hint_threads);
+    flag(hi, "fast_path", c.hint_fast_path);
+    flag(hi, "early_stop", c.hint_early_stop);
+    str(hi, "accept", c.hint_accept);
     num(j, "cloud_rate_hz", c.cloud_rate_hz);
     if (j["cloud_content"].type() == Json::String) c.cloud_scene = j["cloud_content"].str() != "solver";
     const Json& br = j["bridge"];
@@ -128,6 +143,8 @@ bool load_tracker_config(const std::string& path, TrackerConfig& c, std::string&
         err = path + ": icp.correspondence_search must be kdtree, bounded, table_exact or table";
         return false;
     }
+    if (c.icp_schedule != "full" && c.icp_schedule != "by_state") { err = path + ": icp.schedule must be full or by_state"; return false; }
+    if (c.hint_accept != "best" && c.hint_accept != "first") { err = path + ": hints.accept must be best or first"; return false; }
     if (c.kernel != "tukey" && c.kernel != "l2") { err = path + ": icp.kernel must be tukey or l2"; return false; }
     if (c.distances.empty() || c.distances.size() > 8) { err = path + ": icp.distances_m needs 1 to 8 values"; return false; }
     return true;

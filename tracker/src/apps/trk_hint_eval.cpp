@@ -6,7 +6,9 @@
 //             the fit check the same search follows, so "cycles == 1 and by_hint" is the hint path alone.
 // Both use the same ICP and the same fit check. One CSV line per scene and mode.
 //   trk_hint_eval --scenes FILE --out CSV [--hints FILE] [--baseline 0|1] [--hint-order score|rank] [--config config/tracker.json] [--max-cycles 180]
-//                 [--corr kdtree|bounded|table] [--hint-threads N] (override icp.correspondence_search, hints.threads)
+//                 [--corr kdtree|bounded|table_exact|table] [--hint-threads N] (override icp.correspondence_search, hints.threads)
+//                 [--opt NAME,NAME,...] (switch on options of DESIGN.md section 15: reuse, cache, lowlevel, anderson,
+//                 schedule, fastpath, first, earlystop, index; core/bench_options.hpp)
 //                 [--step N] (every N-th scene only) [--cycles CSV] (one line per cycle: elapsed time, hypotheses
 //                 tried, CPU time of the loop thread)
 // A profiling build (cmake -DTRK_PROFILE=ON) prints the time per section at the end.
@@ -23,6 +25,7 @@
 
 #include "common/clock.hpp"
 #include "common/prof.hpp"
+#include "core/bench_options.hpp"
 #include "core/config.hpp"
 #include "core/geometry.hpp"
 #include "core/synth.hpp"
@@ -61,7 +64,7 @@ cap::PairRecord make_record(uint64_t k) {
 
 int main(int argc, char** argv) {
     std::string scenes, hints, out, cycles_csv, cfgp = "config/tracker.json";
-    std::string corr;
+    std::string corr, opts;
     int max_cycles = 180, scene_step = 1, hint_threads = 0;
     bool baseline = true, in_order = false;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -74,6 +77,7 @@ int main(int argc, char** argv) {
         else if (a == "--baseline") baseline = std::atoi(argv[i + 1]) != 0;
         else if (a == "--step") scene_step = std::max(1, std::atoi(argv[i + 1]));
         else if (a == "--corr") corr = argv[i + 1];
+        else if (a == "--opt") opts = argv[i + 1];
         else if (a == "--hint-threads") hint_threads = std::atoi(argv[i + 1]);
         else if (a == "--cycles") cycles_csv = argv[i + 1];
         else if (a == "--hint-order") in_order = std::string(argv[i + 1]) == "rank";
@@ -88,6 +92,7 @@ int main(int argc, char** argv) {
     if (!load_tracker_config(cfgp, cfg, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     if (!corr.empty()) cfg.corr_search = corr;             // overrides of the configuration (benchmarks)
     if (hint_threads > 0) cfg.hint_threads = hint_threads;
+    if (!apply_bench_options(opts, cfg, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     TrackerCore core;
     if (!core.init(cfg, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 3; }
     Camera cams[2];
@@ -192,6 +197,7 @@ int main(int argc, char** argv) {
 #ifdef TRK_PROFILE
     prof::report(stdout);
 #endif
+    print_kernel_stats(core, stdout);
     std::fclose(fs);
     if (fh) std::fclose(fh);
     std::printf("%s: %u scenes -> %s\n", scenes.c_str(), count, out.c_str());

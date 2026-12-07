@@ -31,7 +31,8 @@ camera transforms; object frame = frame of `test_object.step`; output pose = `T_
 | `tracker/src/core/` | model, cameras, pair reader (partial reads), cloud builder, scene filter, solver, fit check, filter, track states |
 | `tracker/src/apps/` | `trk_tracker`, `trk_bridge`, tools T2 (`trk_synth`), T3 (`trk_record`, `trk_replay`), T4 (`trk_camid`), T5 (`trk_calib`), T6 (`trk_bgmap`) |
 | `tracker/tests/` | unit, synthetic and acceptance tests |
-| `tracker/tools/` | `make_model.py` (T1, Mac), `icp_reference.py` (Open3D reference, Mac) |
+| `model_tools/` | `make_model.py` (T1, Mac), `make_sdf.py` (signed distance field, Mac) |
+| `tracker/tools/` | `icp_reference.py` (Open3D reference, Mac) |
 | `viewer/` | `viewer.py`, `demo.sh` (Python packages: `pyproject.toml` in the repository root) |
 | `models/` | STL and model files from T1 |
 
@@ -311,3 +312,75 @@ Notes:
   sanitizer run of the hint tests). Unit tests: `tests/test_cpu_paths.cpp`.
 - Not done, because the profile gives them at most a few percent: SIMD for the cloud builder, the work-volume test,
   the point transforms and the normal equations; single precision.
+- Since section 15 the exact table is another one (3.2 MB, no cell left to the tree, cell = spacing of the model's
+  points unless `icp.table_cell_m` is set); the 25 MB and 2 mm above describe the table of 2026-11-26.
+
+## 15. Options of the ICP kernel and of the cycle (added 2026-12-07)
+
+All are options, off by default (the code path of section 14), and none contains anything about one object: the table
+is built from the model file at start, its cell is the spacing of the model's points, its extent the model's bounding
+box plus the largest `icp.distances_m`; the stage rule uses `icp.distances_m` and `fit_check.min_inlier_ratio`.
+
+| Option | What it does | Result |
+|---|---|---|
+| `icp.correspondence_search: table_exact` | the table rewritten (`icp/ClosestTable`): per cell only the points that can be the closest somewhere in the cell (half-space test against the cell's box), equal lists stored once, a cell is one 32-bit entry. 2.4 MB instead of 25 MB, 3.3 points per list, 0.03 % of the cells left to the tree (before: 31 %) | same correspondences as the tree |
+| `icp.reuse_between_stages` | the first evaluation of a distance stage takes the correspondences of the last evaluation of the stage before, restricted to the new distance (the points have not moved) | bit for bit |
+| `icp.correspondence_cache` | a correspondence is kept without a search while the point has moved less than half the difference between its distances to the closest and the second closest model point; "nothing in range" while it has moved less than the margin to the range | bit for bit |
+| `icp.low_level` | point transform without the homogeneous division, kernel weight without the virtual call, lower triangle of the 6x6 matrix only | up to rounding (5.6e-16 in the pose) |
+| `icp.simd` | `icp.low_level` with hand-written NEON (arm64; elsewhere the scalar code): two points per step in the transform, two list entries per step in the table query with the cell and the list fetched ahead, the 6x6 sums in two-lane registers | up to rounding (1e-15 in the pose) |
+| `icp.list_coordinates` | the table's lists hold the coordinates of their points (x.., y.., z.., then the indices) instead of indices only; 8.1 MB. Not together with the cache | bit for bit |
+| `icp.gather` | with `icp.simd`: matched point, model point and normal copied side by side during the pass; the sums take two correspondences per step | up to rounding |
+| `icp.sort_points` | the solver's points ordered along a Z-order curve (4 mm cells) after selection | up to rounding |
+| `cloud.scene_index` | the filtered points sorted by cell of the 4 cm search grid: search start positions and (from 6 hints on) point selection read cells instead of the whole cloud | same pose records |
+| `cloud.fold_backprojection` | cloud builder (`core/cloud_points.hpp`): pixel -> rig point in one step, `t + z * (c0 + v * b + u * a)` with `c0 + v * b` once per row, instead of the camera-frame point and then `R * p + t` | same points up to rounding (2e-16 m), same pose records |
+| `hints.accept: first`, `hints.early_stop` | the first passing hint in rank order is accepted; on the pool, trials behind a passing one are not started or end at their next iteration | early stop: same pose records as without |
+| `hints.fast_path` | a hint trial starts at the last distance stage that has `min_inlier_ratio` of the points in range at the hint's pose | not the same |
+| `icp.schedule: by_state` | the same rule in track state, from the predicted pose | not the same |
+| `icp.anderson` | Anderson acceleration of the iteration within a stage (Zhang, Yao, Deng 2020), 3 differences, kept only if the Tukey energy goes down | not the same |
+
+Jetson Orin, 2026-12-07 (`tools/bench_icp_jetson.sh`; files in `flow/runs/icpopt/jetson/`): 800 evaluation scenes
+with the deployed hints, 50 search rounds without time slicing, 2160 synthetic track cycles (0.05 to 0.5 m/s, 20 to
+150 deg/s). Time in the ICP call, microseconds, and the factor against the KD-tree of the same column.
+
+| Variant | Hint trial | Search ICP | Track ICP | Result against the KD-tree |
+|---|---|---|---|---|
+| KD-tree (the port) | 2238 | 3707 | 923 | |
+| + reuse between stages | 2038 (1.10) | 3564 (1.04) | 711 (1.30) | identical |
+| + cache | 2102 (1.06) | 3690 (1.00) | 627 (1.47) | identical |
+| + low level | 2182 (1.03) | 3649 (1.02) | 893 (1.03) | identical verdicts and poses (1e-6) |
+| + fast path / schedule | 782 (2.86) | | 432 (2.14) | hints: correct 701, wrong 28 (702, 23); track: same valid cycles, error 0.19 mm (0.20) |
+| + Anderson | 2360 (0.95) | | 920 (1.00) | hints: correct 698, wrong 24 |
+| bounded search | 1556 (1.44) | | | identical |
+| exact table (new) | 860 (2.60) | 859 (4.32) | 448 (2.06) | identical |
+| exact table + reuse | 802 (2.79) | | 386 (2.39) | identical |
+| exact table + cache | 1216 (1.84) | | 395 (2.34) | identical |
+| exact table + low level | 792 (2.82) | | 428 (2.16) | identical |
+| exact table + reuse, low level, index | 746 (3.00) | 757 (4.90) | 362 (2.55) | identical |
+| the same + fast path / schedule | 326 (6.86) | | 260 (3.55) | as fast path / schedule above |
+
+- Solver stage of a cycle, median: hint cycle 1.59 ms (code before) -> 0.74 ms (exact options) -> 0.39 ms (with the
+  fast path); the old exact table gave 1.03 ms. Search round 259 ms -> 62 ms (old table 209 ms). Track cycle 0.94 ms ->
+  0.37 ms (exact options) -> 0.27 ms (with the schedule).
+- The cache pays with the tree in track state (53 % of the queries without a search). With the table it does not:
+  a table query is about as cheap as the check, and the certificate needs the longer lists (17.6 MB).
+- Anderson acceleration does not pay: the point-to-plane steps converge in few iterations per stage, most accelerated
+  steps are worse than the plain step on the correspondences at hand, and the rest save less than the rejected ones
+  cost. The paper's gains are for point-to-point ICP with long linear tails.
+- The fast path costs correct poses for wrong ones in a few scenes (702 / 23 -> 701 / 28 of 800): a hint that has
+  enough points within 10 mm is refined only locally. The schedule in track state changes no cycle's validity here.
+- Rank order: accepting the first passing hint gives 710 correct / 15 wrong (best passing: 702 / 23). The early end
+  saves little on this set: 84 % of the scenes have one hint.
+- The scene index does not show in the search round (start positions are under 1 % of a round) and is not used below
+  6 hints, where building it costs more than the scans it replaces.
+- NEON (`flow/runs/icpopt/jetson_simd/`): with the table, 637 us per hint trial against 821 scalar low level, 693
+  against 881 per search ICP, 370 against 448 per track call; with reuse and the index 594 / 674 / 301, with the
+  fast path or the schedule 237 / - / 195. Same verdicts in every scene. The gain is in the table scan, not in the
+  sums; with the tree it is 1 to 5 %.
+- Data layout (`flow/runs/icpopt/jetson_layout/`), against table + NEON at 650 / 702 / 376: coordinates in the
+  lists 612 / 674 / 367; gathered correspondences 625 / - / 370; sorted points 640 / - / 376 with a slower cycle
+  (the sort costs more than it saves); points as three arrays measured alone (`tools/bench_transform_layout.cpp`):
+  2.4 ns per point against 5.3 ns in the transform, about 2 % of a hint trial, not built in.
+- The account of all of it with the recommendation: [ICP_OPTIMISATION.md](ICP_OPTIMISATION.md).
+- Tools: `tools/icp_bench_run.sh`, `tools/icp_bench_table.py`, `tools/bench_icp_jetson.sh`, `trk_track_bench`; the
+  counters of the kernel are printed by `trk_hint_eval` and `trk_track_bench` ("KERNEL ..."). Unit tests:
+  `tests/test_icp_options.cpp`.

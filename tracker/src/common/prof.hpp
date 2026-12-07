@@ -12,7 +12,7 @@ namespace trk {
 namespace prof {
 enum Context { kOther = 0, kSearch = 1, kHint = 2, kContexts = 3 };
 enum Section {
-    kBuild, kFilter, kCenters, kSelect, kTransform, kCorres, kAccumulate, kSolve, kFitCheck, kVisibility, kSections
+    kBuild, kFilter, kCenters, kSelect, kTransform, kCorres, kAccumulate, kSolve, kFitCheck, kVisibility, kIndex, kSections
 };
 struct State {
     int ctx = kOther;
@@ -38,7 +38,7 @@ struct Ctx {   // sets the context for a scope and counts one cycle of that kind
 };
 inline void report(FILE* f) {
     static const char* sn[kSections] = {"cloud building", "scene filter", "search start positions", "point selection", "point transform",
-                                        "KD-tree queries", "normal equations", "6x6 solve", "fit check (eigenvalues, covariance)", "free-space check"};
+                                        "KD-tree queries", "normal equations", "6x6 solve", "fit check (eigenvalues, covariance)", "free-space check", "scene index"};
     static const char* cn[kContexts] = {"outside search step and hint trial", "search step", "hint trial"};
     const State& s = state();
     for (int c = 0; c < kContexts; c++) {

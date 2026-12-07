@@ -113,5 +113,21 @@ int KDTreeFlann::SearchBounded1(const Eigen::Vector3d &query, double radius, int
     return 1;
 }
 
+int KDTreeFlann::SearchNearest2(const Eigen::Vector3d &query, int &index, double &distance2, double &second2) const {
+    if (data_.size() == 0) return 0;
+    Eigen::Index idx[2] = {0, 0};
+    double d2[2] = {0.0, 0.0};
+    const int k = int(nanoflann_index3_->index_->knnSearch(query.data(), 2, idx, d2));
+    if (k < 1) return 0;
+    index = int(idx[0]);
+    distance2 = d2[0];
+    second2 = k > 1 ? d2[1] : 1e300;
+    return k;
+}
+
+double KDTreeFlann::Distance2(const Eigen::Vector3d &query, int index) const {
+    return nanoflann_index3_->index_->distance_.evalMetric(query.data(), Eigen::Index(index), 3);
+}
+
 }  // namespace geometry
 }  // namespace open3d
