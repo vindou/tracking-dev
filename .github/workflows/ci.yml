@@ -1,0 +1,59 @@
+# Builds the tracker and runs its unit tests on arm64 (the Jetson's architecture, with the NEON paths) and on x86-64
+# (the scalar paths), the thread tests under ThreadSanitizer, and the tests of the model tools and of the flow module.
+# The files in Git LFS (network checkpoints, ONNX graphs, archive) are not fetched: no test reads them.
+name: ci
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  tracker:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # TRK_TUNE=OFF: the default tunes for the Jetson's processor, which the runner need not be
+      - name: Build
+        run: |
+          cmake -S tracker -B build -DCMAKE_BUILD_TYPE=Release -DTRK_TUNE=OFF
+          cmake --build build -j4
+      - name: Unit tests
+        run: build/trk_tests
+  tracker-tsan:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with ThreadSanitizer
+        run: |
+          cmake -S tracker -B build-tsan -DTRK_TSAN=ON -DTRK_TUNE=OFF
+          cmake --build build-tsan -j4 --target trk_tests
+      # the tests that run more than one thread: hint trials on the pool (with the early stop), the shared-memory
+      # ring, the send queue
+      - name: Thread tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+        run: |
+          for t in hint ring send_queue; do build-tsan/trk_tests "$t"; done
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Tests of the model tools
+        run: uv run python model_tools/tests.py
+      # includes the comparison of flow/deploy/constants.inc with the Python constants it is written from
+      - name: Tests of the flow module
+        run: uv run python -m flow.tests
