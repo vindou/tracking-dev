@@ -1,5 +1,4 @@
 #include "tracker_core.hpp"
-#include "cloud_points.hpp"
 
 #include "../common/prof.hpp"
 
@@ -56,31 +55,23 @@ bool TrackerCore::init(const TrackerConfig& cfg, std::string& err) {
     spts_.assign(std::size_t(maxs), Eigen::Vector3d::Zero());
     scam_.resize(std::size_t(maxs));
     sidx_.resize(std::size_t(maxs));
-    skeys_.resize(std::size_t(maxs));
-    spts2_.resize(std::size_t(maxs));
-    scam2_.resize(std::size_t(maxs));
-    sidx2_.resize(std::size_t(maxs));
     fflag_.resize(std::size_t(maxp));
+    best_inlier_.assign(std::size_t(maxs), 0);
     ws_.Reserve(std::size_t(maxs));
     // correspondence search of every ICP run (config icp.correspondence_search)
     const int search = cfg.corr_search == "bounded" ? ICPWorkspace::kBounded : cfg.corr_search == "table" ? ICPWorkspace::kTable :
                        cfg.corr_search == "table_exact" ? ICPWorkspace::kTableExact : ICPWorkspace::kKDTree;
     const double max_distance = *std::max_element(cfg.distances.begin(), cfg.distances.end());
-    // the spacing of the model's points: the cell of the table if none is configured, and the scale of "a small update"
+    // the spacing of the model's points: the cell of the table if none is configured
     const double spacing = open3d::geometry::ClosestTable::AutoCell(target_, *tree_, max_distance);
     if (search == ICPWorkspace::kTable || search == ICPWorkspace::kTableExact)
         table_.Build(target_, *tree_, cfg.table_cell > 0.0 ? cfg.table_cell : spacing, max_distance, search == ICPWorkspace::kTableExact,
-                     cfg.icp_cache, cfg.icp_list_coords && !cfg.icp_cache);
+                     cfg.icp_list_coords);
     ICPOptions opt;
     opt.reuse_stages = cfg.icp_reuse_stages;
-    opt.cache = cfg.icp_cache;
     opt.lowlevel = cfg.icp_lowlevel;
     opt.simd = cfg.icp_simd;
-    opt.gather = cfg.icp_gather;
-    opt.anderson = cfg.icp_anderson;
     opt.start_min_fitness = cfg.min_inlier_ratio;
-    opt.length = model_.radius > 0 ? model_.radius : 0.05;
-    opt.cert_step = 0.25 * spacing;
     ws_.search = search;
     ws_.table = &table_;
     ws_.opt = opt;
@@ -95,8 +86,7 @@ bool TrackerCore::init(const TrackerConfig& cfg, std::string& err) {
         w.ws.opt = opt;
         w.pts.assign(std::size_t(maxs), Eigen::Vector3d::Zero());
         w.tmp.assign(std::size_t(maxp), 0);
-        w.keys.assign(std::size_t(maxs), 0);
-        w.pts2.assign(std::size_t(maxs), Eigen::Vector3d::Zero());
+        w.idx.assign(std::size_t(maxs), 0);
     }
     for (auto& v : hint_inlier_) v.assign(ht > 1 ? std::size_t(maxs) : 0, 0);
     pool_.start(ht);
@@ -313,11 +303,22 @@ int TrackerCore::build_cloud(const uint16_t* const img[2]) {
         const double area = double(r.u1 - r.u0 + 1) * double(r.v1 - r.v0 + 1);
         const int per_cam = state_ == kStateSearch ? cfg_.max_points_per_camera_search : cfg_.max_points_per_camera;
         const int n = std::max(1, int(std::ceil(std::sqrt(area / double(per_cam)))));
-        const int got = backproject_crop(cam, img[c], r.u0, r.v0, r.u1, r.v1, n, cfg_.min_depth, cfg_.max_depth,
-                                         std::min(per_cam, cap - npts_), cfg_.cloud_fold ? kFolded : kPlain,
-                                         pts_.data() + npts_);
-        std::fill_n(pcam_.begin() + npts_, got, uint8_t(c));
-        npts_ += got;
+        const Mat3 R = cam.T_rig_cam.block<3, 3>(0, 0);
+        const Vec3 t = cam.T_rig_cam.block<3, 1>(0, 3);
+        const int start = npts_;
+        for (int v = r.v0; v <= r.v1 && npts_ < cap; v += n) {
+            const uint16_t* row = img[c] + std::size_t(v) * std::size_t(cam.width);
+            for (int u = r.u0; u <= r.u1; u += n) {
+                const uint16_t d = row[u];
+                if (!d) continue;
+                const double z = d * cam.depth_scale;
+                if (z < cfg_.min_depth || z > cfg_.max_depth) continue;
+                pts_[std::size_t(npts_)] = R * cam.backproject(u, v, z) + t;
+                pcam_[std::size_t(npts_)] = uint8_t(c);
+                if (++npts_ >= cap || npts_ - start >= per_cam) break;
+            }
+            if (npts_ - start >= per_cam) break;
+        }
     }
     return npts_;
 }
@@ -366,7 +367,6 @@ int TrackerCore::select_solver_points(int max_points) {
         }
         ns_ = max_points;
     }
-    if (cfg_.icp_sort_points) sort_solver_points();
     return ns_;
 }
 
@@ -398,83 +398,39 @@ double TrackerCore::visibility(const Mat4& T_rig_obj, int& checked) const {
     return checked ? double(seen_through) / double(checked) : 1.0;
 }
 
-int TrackerCore::select_points_near(const Vec3& c, double radius, int max_points) {
-    TRK_PROF(kSelect);
-    const double r2 = radius * radius;
-    if (index_valid_) {          // the same points from the grid: those within the radius in ascending order, thinned as below
-        const int cnt = gather_near(c, radius, gtmp_.data());
-        max_points = std::min<int>(max_points, int(spts_.size()));
-        const double step = cnt > max_points ? double(cnt) / double(max_points) : 1.0;
-        int out = 0;
-        double next = 0;
-        for (int k = 0; k < cnt && out < max_points; k++) {
-            if (double(k) + 1e-9 >= next) {
-                const int i = gtmp_[std::size_t(k)];
-                spts_[std::size_t(out)] = fpts_[std::size_t(i)];
-                scam_[std::size_t(out)] = fcam_[std::size_t(i)];
-                sidx_[std::size_t(out)] = i;
-                out++;
-                next += step;
-            }
-        }
-        ns_ = out;
-        if (cfg_.icp_sort_points) sort_solver_points();
-        return ns_;
-    }
+// The filtered points within radius of c, thinned evenly to at most max_points: their indices in fpts_, ascending,
+// into out. tmp: room for every filtered point. From the scene index if it is built, else by a scan; the same points.
+int TrackerCore::pick_near(const Vec3& c, double radius, int max_points, int* out, int* tmp) const {
     int cnt = 0;
-    for (int i = 0; i < nf_; i++) cnt += (fpts_[std::size_t(i)] - c).squaredNorm() <= r2;
+    if (index_valid_) {
+        cnt = gather_near(c, radius, tmp);
+    } else {
+        const double r2 = radius * radius;
+        for (int i = 0; i < nf_; i++)
+            if ((fpts_[std::size_t(i)] - c).squaredNorm() <= r2) tmp[cnt++] = i;
+    }
     max_points = std::min<int>(max_points, int(spts_.size()));
     const double step = cnt > max_points ? double(cnt) / double(max_points) : 1.0;
-    int k = 0, out = 0;
+    int n = 0;
     double next = 0;
-    for (int i = 0; i < nf_ && out < max_points; i++) {
-        if ((fpts_[std::size_t(i)] - c).squaredNorm() > r2) continue;
-        if (double(k++) + 1e-9 >= next) {
-            spts_[std::size_t(out)] = fpts_[std::size_t(i)];
-            scam_[std::size_t(out)] = fcam_[std::size_t(i)];
-            sidx_[std::size_t(out)] = i;
-            out++;
+    for (int k = 0; k < cnt && n < max_points; k++) {
+        if (double(k) + 1e-9 >= next) {
+            out[n++] = tmp[k];
             next += step;
         }
     }
-    ns_ = out;
-    if (cfg_.icp_sort_points) sort_solver_points();
-    return ns_;
+    return n;
 }
 
-// icp.sort_points: for each point its place on a Z-order curve (cells of 4 mm from the lowest corner, 10 bits an axis)
-// with its index below it; sorted, the low half is the order in which neighbours in space follow each other.
-static void curve_order(const Eigen::Vector3d* p, int n, uint64_t* keys) {
-    if (n <= 0) return;
-    Eigen::Vector3d lo = p[0];
-    for (int i = 1; i < n; i++) lo = lo.cwiseMin(p[i]);
-    auto spread = [](uint64_t v) {
-        v &= 0x3ff;
-        v = (v | (v << 16)) & 0x30000ff;
-        v = (v | (v << 8)) & 0x300f00f;
-        v = (v | (v << 4)) & 0x30c30c3;
-        v = (v | (v << 2)) & 0x9249249;
-        return v;
-    };
-    for (int i = 0; i < n; i++) {
-        const Eigen::Vector3d d = (p[i] - lo) * 250.0;
-        const uint64_t x = uint64_t(std::min(1023.0, d.x())), y = uint64_t(std::min(1023.0, d.y())), z = uint64_t(std::min(1023.0, d.z()));
-        keys[i] = ((spread(x) | (spread(y) << 1) | (spread(z) << 2)) << 32) | uint64_t(i);
-    }
-    std::sort(keys, keys + n);
-}
-
-void TrackerCore::sort_solver_points() {
-    curve_order(spts_.data(), ns_, skeys_.data());
+int TrackerCore::select_points_near(const Vec3& c, double radius, int max_points) {
+    TRK_PROF(kSelect);
+    ns_ = pick_near(c, radius, max_points, sidx_.data(), gtmp_.data());
     for (int i = 0; i < ns_; i++) {
-        const std::size_t j = std::size_t(skeys_[std::size_t(i)] & 0xffffffffu);
-        spts2_[std::size_t(i)] = spts_[j];
-        scam2_[std::size_t(i)] = scam_[j];
-        sidx2_[std::size_t(i)] = sidx_[j];
+        const std::size_t j = std::size_t(sidx_[std::size_t(i)]);
+        spts_[std::size_t(i)] = fpts_[j];
+        scam_[std::size_t(i)] = fcam_[j];
     }
-    std::copy(spts2_.begin(), spts2_.begin() + ns_, spts_.begin());
-    std::copy(scam2_.begin(), scam2_.begin() + ns_, scam_.begin());
-    std::copy(sidx2_.begin(), sidx2_.begin() + ns_, sidx_.begin());
+    return ns_;
 }
 
 // Search start positions: connected components of occupied 4 cm cells; components whose size fits the object
@@ -785,6 +741,7 @@ bool TrackerCore::search_step(int64_t t_start, PoseRecord& pose) {
         // one step per cycle, so that the search always progresses
         const double est = std::min(j < K ? est_coarse_ns_ : est_refine_ns_, double(limit));
         if (steps > 0 && double(now - t_start) + est > double(limit)) break;
+        if (cfg_.search_steps > 0 && steps >= cfg_.search_steps) break;   // a slice of fixed work (tests: no dependence on the machine)
         steps++;
         Candidate* seg = &cand_[std::size_t(c * K)];
         if (j < K) {
@@ -839,39 +796,6 @@ void TrackerCore::set_hints(const Mat4* T_rig_obj, int n, bool in_order) {
 
 // External pose hypotheses (flow module): full ICP from each on the points near its position, the fit check of the
 // search (no jump test); the best passing one (fitness minus free-space violations, then RMSE) is accepted.
-// The points select_points_near() would put into spts_, written to out (no other state touched).
-int TrackerCore::select_near_into(const Vec3& c, double radius, int max_points, Eigen::Vector3d* out, int* tmp) const {
-    const double r2 = radius * radius;
-    if (index_valid_) {
-        const int cnt = gather_near(c, radius, tmp);
-        max_points = std::min<int>(max_points, int(spts_.size()));
-        const double step = cnt > max_points ? double(cnt) / double(max_points) : 1.0;
-        int n = 0;
-        double next = 0;
-        for (int k = 0; k < cnt && n < max_points; k++) {
-            if (double(k) + 1e-9 >= next) {
-                out[n++] = fpts_[std::size_t(tmp[k])];
-                next += step;
-            }
-        }
-        return n;
-    }
-    int cnt = 0;
-    for (int i = 0; i < nf_; i++) cnt += (fpts_[std::size_t(i)] - c).squaredNorm() <= r2;
-    max_points = std::min<int>(max_points, int(spts_.size()));
-    const double step = cnt > max_points ? double(cnt) / double(max_points) : 1.0;
-    int k = 0, n = 0;
-    double next = 0;
-    for (int i = 0; i < nf_ && n < max_points; i++) {
-        if ((fpts_[std::size_t(i)] - c).squaredNorm() > r2) continue;
-        if (double(k++) + 1e-9 >= next) {
-            out[n++] = fpts_[std::size_t(i)];
-            next += step;
-        }
-    }
-    return n;
-}
-
 // One hint on one worker: what the loop body of try_hints() does, into hres_[i].
 void TrackerCore::hint_job(int i, int worker) {
     HintWorker& w = hw_[std::size_t(worker)];
@@ -883,12 +807,8 @@ void TrackerCore::hint_job(int i, int worker) {
     // hints.early_stop: a hint behind one that has passed cannot be chosen (they are taken in their order)
     const bool stop = hints_in_order_ && cfg_.hint_early_stop;
     if (stop && hint_stop_.load(std::memory_order_relaxed) < i) return;
-    out.ns = select_near_into(c, model_.radius + 0.02, cfg_.solver_points_search, w.pts.data(), w.tmp.data());
-    if (cfg_.icp_sort_points) {
-        curve_order(w.pts.data(), out.ns, w.keys.data());
-        for (int k = 0; k < out.ns; k++) w.pts2[std::size_t(k)] = w.pts[std::size_t(w.keys[std::size_t(k)] & 0xffffffffu)];
-        std::copy(w.pts2.begin(), w.pts2.begin() + out.ns, w.pts.begin());
-    }
+    out.ns = pick_near(c, model_.radius + 0.02, cfg_.solver_points_search, w.idx.data(), w.tmp.data());
+    for (int k = 0; k < out.ns; k++) w.pts[std::size_t(k)] = fpts_[std::size_t(w.idx[std::size_t(k)])];
     if (out.ns < cfg_.min_points) return;
     const ICPConvergenceCriteria crit(cfg_.rel_fitness, cfg_.rel_rmse, cfg_.max_iterations);
     w.ws.opt.stop = stop ? &hint_stop_ : nullptr;
@@ -924,7 +844,7 @@ bool TrackerCore::try_hints_parallel(PoseRecord& pose) {
     bool have = false;
     double best_score = -1, best_rmse = 1e9;
     Vec3 best_c = Vec3::Zero();
-    int last_ran = -1;
+    int last_ran = -1, best_i = -1;
     for (int i = 0; i < n; i++) {
         const HintResult& h = hres_[i];
         hints_tried_++;
@@ -936,15 +856,17 @@ bool TrackerCore::try_hints_parallel(PoseRecord& pose) {
             best_score = h.score;
             best_rmse = h.r.inlier_rmse;
             best_c = h.c;
+            best_i = i;
             if (hints_in_order_) break;
         }
     }
-    if (last_ran >= 0) {   // the state the sequential code leaves: flags and pose of the last run
+    if (last_ran >= 0) {   // the state the sequential code leaves without an accepted hint: flags and pose of the last run
         ws_.inlier.assign(hint_inlier_[last_ran].begin(), hint_inlier_[last_ran].begin() + hres_[last_ran].ns);
         last_icp_T_rig_obj_ = hres_[last_ran].T;
     }
     if (!have) return false;
-    select_points_near(best_c, model_.radius + 0.02, cfg_.solver_points_search);
+    select_points_near(best_c, model_.radius + 0.02, cfg_.solver_points_search);   // the accepted hint's points, and its flags
+    ws_.inlier.assign(hint_inlier_[best_i].begin(), hint_inlier_[best_i].begin() + hres_[best_i].ns);
     evaluate(best_, nullptr, pose, false);
     return pose.valid != 0;
 }
@@ -979,11 +901,13 @@ bool TrackerCore::try_hints(PoseRecord& pose) {
             best_score = score;
             best_rmse = r.inlier_rmse;
             best_c = c;
+            std::copy(ws_.inlier.begin(), ws_.inlier.begin() + ns_, best_inlier_.begin());
             if (hints_in_order_) break;
         }
     }
     if (!have) return false;
-    select_points_near(best_c, radius, cfg_.solver_points_search);
+    select_points_near(best_c, radius, cfg_.solver_points_search);   // the accepted hint's points, and its flags
+    ws_.inlier.assign(best_inlier_.begin(), best_inlier_.begin() + ns_);
     evaluate(best_, nullptr, pose, false);
     return pose.valid != 0;
 }

@@ -4,18 +4,13 @@
 //   "table_exact"  Per cell, the target points that can be the closest one for some query in the cell. With d the
 //                  distance from the cell centre c to the cloud and h the half diagonal, the closest point p of a
 //                  query q in the cell has |p - c| <= |p - q| + h <= (d + h) + h: it is among the points within
-//                  d + 2 h of c (the full set). Of these, a point is kept in the first part of the list only if it is
+//                  d + 2 h of c (the full set). Of these, a point is kept in the list only if it is
 //                  closer than another point of the set somewhere in the cell (a half-space test against the box,
 //                  first against the point closest to the centre, then pairwise if the list is still long). A query
-//                  takes the minimum over the first part: the closest point, as the tree finds it. The rest of the
-//                  full set follows in the list (if it is short enough) and is read only for the certificate below.
-//                  Cells whose first part would be longer than kMaxList, or whose full set is larger than kMaxGather,
-//                  are answered by the tree. Equal lists are stored once; a cell is one 32-bit entry and one 16-bit
-//                  distance. Same correspondences as the KD-tree path.
-//                  Certificate (correspondence cache of RegistrationPrealloc): with the second smallest distance s
-//                  over the full set and the bound d + h for every point outside it, no other point is closer than
-//                  min(s, d + h) to the query, so the closest point stays the closest while the query moves less than
-//                  half the difference to its own distance.
+//                  takes the minimum over the list: the closest point, as the tree finds it.
+//                  Cells whose list would be longer than kMaxList, or whose full set is larger than kMaxGather,
+//                  are answered by the tree. Equal lists are stored once; a cell is one 32-bit entry.
+//                  Same correspondences as the KD-tree path.
 //   "table"        Per cell only the point closest to the centre; a query takes the best among that point and its
 //                  kNeighbours nearest neighbours in the cloud. Faster to build, but the answer is not always the
 //                  closest point, so poses can differ slightly.
@@ -41,37 +36,26 @@ namespace geometry {
 class ClosestTable {
 public:
     static constexpr int kNeighbours = 8;
-    static constexpr int kMaxList = 24;      ///< longest first part of a list (points that can be the closest)
-    static constexpr int kMaxFull = 48;      ///< longest list with the rest of the full set
+    static constexpr int kMaxList = 24;      ///< longest list (points that can be the closest)
     static constexpr int kMaxGather = 160;   ///< largest full set looked at when the table is built
-    /// What a query with certificate returns besides the correspondence.
-    struct Cert {
-        int nn = -1;          ///< the closest target point, also if it is outside the radius; -1: not known
-        double nd2 = 0.0;     ///< its squared distance
-        double safe = 0.0;    ///< nn >= 0: nn stays the closest while the query moves less than this (0: no statement)
-        double none = 0.0;    ///< nn < 0: no target point is closer than this to the query
-    };
     /// The median distance of a target point to its nearest neighbour, made larger if needed to keep the grid under
     /// max_cells: the cell edge used when the configuration gives none.
     static double AutoCell(const PointCloud &target, const KDTreeFlann &tree, double max_distance,
                            std::size_t max_cells = 4000000);
     /// Builds the table (allocates; call once). cell: edge length; max_distance: largest correspondence distance;
-    /// exact: the exact form (otherwise the short form). certificates: the lists also hold the rest of the full set
-    /// (SearchExactCert can then say how far a query may move; without it the table is smaller).
+    /// exact: the exact form (otherwise the short form).
     /// coordinates: the lists hold the coordinates of their points (x x .., y y .., z z .., padded to an even count)
     /// instead of indices into the cloud; only SearchExactCoords can then be used.
     void Build(const PointCloud &target, const KDTreeFlann &tree, double cell, double max_distance, bool exact = false,
-               bool certificates = false, bool coordinates = false);
+               bool coordinates = false);
     bool empty() const { return cells_.empty() && ent_.empty(); }
     bool has_coordinates() const { return !cpool_.empty(); }
     std::size_t bytes() const {
-        return (cells_.size() + near_.size() + ent_.size() + pool_.size()) * sizeof(int32_t) + dcq_.size() * sizeof(uint16_t) +
-               cpool_.size() * sizeof(double);
+        return (cells_.size() + near_.size() + ent_.size() + pool_.size()) * sizeof(int32_t) + cpool_.size() * sizeof(double);
     }
     double cell() const { return inv_cell_ > 0.0 ? 1.0 / inv_cell_ : 0.0; }
     double fallback_share() const { return ent_.empty() ? 0.0 : double(n_fallback_) / double(ent_.size()); }
     double mean_first() const { return n_listed_ ? double(sum_first_) / double(n_listed_) : 0.0; }   ///< per cell with a list
-    double mean_full() const { return n_listed_ ? double(sum_full_) / double(n_listed_) : 0.0; }
     std::size_t lists() const { return n_lists_; }           ///< distinct lists stored
     std::size_t listed_cells() const { return n_listed_; }
 
@@ -86,7 +70,7 @@ public:
             return distance2 < radius * radius ? 1 : 0;
         }
         const uint32_t *l = &pool_[e];
-        const int n = int(l[0] & 0xff);
+        const int n = int(l[0]);
         const Eigen::Vector3d *P = points_;
         int best = int(l[1]);
         double d2 = 1e300;
@@ -100,53 +84,7 @@ public:
         return 1;
     }
 
-    /// SearchExact1 with what the correspondence cache needs (same correspondence and distance).
-    inline int SearchExactCert(const KDTreeFlann &tree, const Eigen::Vector3d &q, double radius, int &index, double &distance2,
-                               Cert &c) const {
-        std::size_t cell = 0;
-        const uint32_t e = Entry(q, &cell);
-        if (e == kEmpty) {             // nothing within the build distance of any query in the cell (or outside the grid)
-            c.nn = -1;
-            c.none = max_distance_;
-            return 0;
-        }
-        double second = 1e300;
-        if (e == kTree) {
-            if (tree.SearchNearest2(q, c.nn, c.nd2, second) < 1) { c.nn = -1; c.none = 0.0; return 0; }
-            c.nd2 = Dist2(q, points_[c.nn]);
-        } else {
-            const uint32_t *l = &pool_[e];
-            const int n1 = int(l[0] & 0xff), n2 = int((l[0] >> 8) & 0xff);
-            const Eigen::Vector3d *P = points_;
-            int best = int(l[1]);
-            double d2 = 1e300;
-            for (int k = 1; k <= n1; k++) {     // the same loop as SearchExact1: the same point and distance
-                const double d = Dist2(q, P[l[k]]);
-                if (d < d2) { second = d2; d2 = d; best = int(l[k]); }
-                else if (d < second) second = d;
-            }
-            if (l[0] >> 16) {                   // the full set is in the list: the rest of it, and the bound outside it
-                for (int k = n1 + 1; k <= n2; k++) {
-                    const double d = Dist2(q, P[l[k]]);
-                    if (d < second) second = d;
-                }
-                const double out = double(dcq_[cell]) * dc_unit_ + half_diag_;
-                if (out * out < second) second = out * out;
-            } else {
-                second = 0.0;                   // no statement about the second closest
-            }
-            c.nn = best;
-            c.nd2 = d2;
-        }
-        c.safe = second > c.nd2 ? 0.5 * (std::sqrt(second) - std::sqrt(c.nd2)) : 0.0;
-        if (!(c.nd2 < radius * radius)) return 0;
-        index = c.nn;
-        distance2 = c.nd2;
-        return 1;
-    }
-
-    /// The squared distance as the exact form computes it (the correspondence cache evaluates kept correspondences
-    /// with it, so that the values are the same as from a query).
+    /// The squared distance as the exact form computes it.
     /// Written with explicit fused multiply-adds where the processor has them, so that every compiler and the NEON
     /// form below give the same bits.
     static inline double Dist2(const Eigen::Vector3d &q, const Eigen::Vector3d &p) {
@@ -165,7 +103,7 @@ public:
         if (e == kEmpty) return 0;
         if (e == kTree) return SearchExact1(tree, q, radius, index, distance2);
         const uint32_t *l = &pool_[e];
-        const int n = int(l[0] & 0xff);
+        const int n = int(l[0]);
         const Eigen::Vector3d *P = points_;
         const float64x2_t qx = vdupq_n_f64(q.x()), qy = vdupq_n_f64(q.y()), qz = vdupq_n_f64(q.z());
         int best = int(l[1]);
@@ -276,30 +214,27 @@ public:
 
 private:
     static constexpr uint32_t kEmpty = 0xffffffffu, kTree = 0xfffffffeu;
-    inline uint32_t Entry(const Eigen::Vector3d &q, std::size_t *cell = nullptr) const {
+    inline uint32_t Entry(const Eigen::Vector3d &q) const {
         const Eigen::Vector3d u = (q - lo_) * inv_cell_;
         if (!(u.x() >= 0.0 && u.y() >= 0.0 && u.z() >= 0.0)) return kEmpty;
         const int ix = int(u.x()), iy = int(u.y()), iz = int(u.z());
         if (ix >= nx_ || iy >= ny_ || iz >= nz_) return kEmpty;
         const std::size_t k = (std::size_t(ix) * std::size_t(ny_) + std::size_t(iy)) * std::size_t(nz_) + std::size_t(iz);
-        if (cell) *cell = k;
         return ent_[k];
     }
 
     const Eigen::Vector3d *points_ = nullptr;   // the target's points (the target must outlive the table)
     Eigen::Vector3d lo_ = Eigen::Vector3d::Zero();
-    double inv_cell_ = 0.0, max_distance_ = 0.0, half_diag_ = 0.0, dc_unit_ = 0.0;
+    double inv_cell_ = 0.0;
     int nx_ = 0, ny_ = 0, nz_ = 0;
     // short form: per cell the point closest to the centre (-1: none in reach); per target point its neighbours
     std::vector<int32_t> cells_;
     std::vector<int32_t> near_;
-    // exact form: per cell kEmpty, kTree or the position of its list in pool_; a list is one word
-    // (first part length | list length << 8 | full set complete << 16) and the point indices. dcq_: the distance of
-    // the cell centre to the cloud in units of dc_unit_, rounded down.
+    // exact form: per cell kEmpty, kTree or the position of its list in pool_; a list is its length and the point
+    // indices in ascending order.
     std::vector<uint32_t> ent_, pool_;
     std::vector<double> cpool_;                 // lists with coordinates (ent_ then holds positions in it)
-    std::vector<uint16_t> dcq_;
-    std::size_t n_fallback_ = 0, n_listed_ = 0, n_lists_ = 0, sum_first_ = 0, sum_full_ = 0;
+    std::size_t n_fallback_ = 0, n_listed_ = 0, n_lists_ = 0, sum_first_ = 0;
 };
 
 }  // namespace geometry

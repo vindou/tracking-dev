@@ -24,6 +24,11 @@ inline TrackerConfig test_config() {
     TrackerConfig c;
     std::string err;
     if (!load_tracker_config(std::string(TRK_SOURCE_DIR) + "/config/tracker.json", c, err)) std::printf("  config: %s\n", err.c_str());
+    c.options_off();   // the tests name the options they turn on
+    // The search slice by work, not by the clock: 8 ICP runs per cycle, about what 8 ms hold on the Jetson. With the
+    // clock, how many cycles a search takes depends on the speed and the load of the machine that runs the test.
+    c.search_time_ms = 1e6;
+    c.search_steps = 8;
     return c;
 }
 

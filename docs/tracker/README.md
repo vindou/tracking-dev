@@ -108,12 +108,14 @@ gains); `states` (lost and search thresholds, search time limit 8 ms per cycle, 
 192.168.55.1, port 9870, queue bytes); `cloud_rate_hz` (30; the task's value is 15, see DEVIATIONS 36); `status_interval_s` (10).
 Optional, with the defaults that keep the behaviour as it was: `hints` (`buffer` "/trk_hints", `max_age_ms` 400,
 `threads` 1); `icp.correspondence_search` ("kdtree"; "bounded", "table_exact", "table": DESIGN.md section 14),
-`icp.table_cell_m` (0: the spacing of the model's points); the options of DESIGN.md section 15, all off:
-`icp.reuse_between_stages`, `icp.correspondence_cache`, `icp.low_level`, `icp.simd`, `icp.list_coordinates`,
-`icp.gather`, `icp.sort_points`, `icp.anderson`, `icp.schedule` ("full";
-"by_state"), `hints.fast_path`, `hints.accept` ("best"; "first"), `hints.early_stop`, `cloud.scene_index`,
-`cloud.fold_backprojection`.
-What each is worth and which to turn on: [ICP_OPTIMISATION.md](ICP_OPTIMISATION.md).
+`icp.table_cell_m` (0: the spacing of the model's points); the options of DESIGN.md section 15, off unless set:
+`icp.reuse_between_stages`, `icp.low_level`, `icp.simd`, `icp.list_coordinates`, `icp.schedule` ("full"; "by_state"),
+`hints.fast_path`, `hints.accept` ("best"; "first"), `hints.early_stop`, `cloud.scene_index`.
+`config/tracker.json` sets `table_exact`, `reuse_between_stages`, `simd` and `scene_index`. What each is worth:
+[ICP_OPTIMISATION.md](ICP_OPTIMISATION.md). `states.search_steps_per_cycle` (0) also ends a search slice after that
+many ICP runs; the unit tests use it in place of the time limit, so that their outcome does not depend on the machine.
+CI (`.github/workflows/ci.yml`) builds and runs the unit tests on arm64 and x86-64 Linux, the thread tests under
+ThreadSanitizer, and the Python tests.
 `config/bench_noslice.json` is the same file with the search time limit removed (benchmarks).
 
 ## Shared-memory rings (pose and cloud buffers)

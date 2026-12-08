@@ -14,16 +14,15 @@ import os
 import statistics as st
 import sys
 
-HINTS = ["before_kdtree", "kdtree", "kdtree+reuse", "kdtree+cache", "kdtree+lowlevel", "kdtree+simd", "kdtree+index", "kdtree+fastpath",
-         "kdtree+anderson", "bounded", "bounded+cache", "before_table_exact", "table", "table+reuse", "table+cache",
-         "table+lowlevel", "table+simd", "table+index", "table+fastpath", "table+anderson", "table+exact_options", "table+all",
-         "table+exact_simd", "table+all_simd", "table+simd+coords", "table+simd+gather", "table+simd+sort", "table+simd+layout", "table+exact_layout", "table+all_layout", "table+exact_simd+coords", "table+exact_simd+coords+gather"]
+HINTS = ["before_kdtree", "kdtree", "kdtree+reuse", "kdtree+lowlevel", "kdtree+simd", "kdtree+index", "kdtree+fastpath", "bounded",
+         "before_table_exact", "table", "table+reuse", "table+lowlevel", "table+simd", "table+index", "table+fastpath",
+         "table+exact_options", "table+all", "table+exact_simd", "table+all_simd", "table+simd+coords", "table+exact_simd+coords"]
 ORDER = ["first", "first+threads4", "first+threads4+earlystop", "threads4"]
-SEARCH = ["before_kdtree", "kdtree", "kdtree+index", "kdtree+reuse", "kdtree+cache", "kdtree+lowlevel", "before_table_exact",
-          "table", "table+index", "table+exact_options", "table+simd", "table+exact_simd", "table+simd+coords", "table+simd+layout", "table+exact_layout"]
-TRACK = ["kdtree", "kdtree+reuse", "kdtree+cache", "kdtree+lowlevel", "kdtree+simd", "kdtree+schedule", "kdtree+anderson", "table",
-         "table+reuse", "table+cache", "table+lowlevel", "table+simd", "table+schedule", "table+exact_options", "table+all",
-         "table+exact_simd", "table+all_simd", "table+simd+coords", "table+simd+gather", "table+simd+sort", "table+simd+layout", "table+exact_layout", "table+all_layout", "table+exact_simd+coords", "table+exact_simd+coords+gather"]
+SEARCH = ["before_kdtree", "kdtree", "kdtree+index", "kdtree+reuse", "kdtree+lowlevel", "before_table_exact", "table", "table+index",
+          "table+exact_options", "table+simd", "table+exact_simd", "table+simd+coords"]
+TRACK = ["kdtree", "kdtree+reuse", "kdtree+lowlevel", "kdtree+simd", "kdtree+schedule", "table", "table+reuse", "table+lowlevel",
+         "table+simd", "table+schedule", "table+exact_options", "table+all", "table+exact_simd", "table+all_simd", "table+simd+coords",
+         "table+exact_simd+coords"]
 
 
 def fields(line):
@@ -85,7 +84,8 @@ def compare(rows, ref, hints):
 
 def kernel_cols(k, ref):
     us = float(k["us_per_call"])
-    q, h = float(k["queries"]), float(k["cache_hits"])
+    q = float(k["queries"])
+    h = q - float(k["searches_per_call"]) * float(k["calls"])     # queries answered from the stage before
     return (f"{us:8.1f} {ref / us:5.2f}x {float(k['iterations_per_call']):6.2f} {float(k['passes_per_call']):6.2f} "
             f"{float(k['searches_per_call']):7.0f} {100 * h / q if q else 0:5.1f}")
 
@@ -125,7 +125,7 @@ def main():
     d = sys.argv[1]
     by_hint = lambda c: c["by_hint"] == "1" and c["valid"] == "1"   # noqa: E731
     print("us/ICP: time in the ICP call; iter, passes, search: iterations, correspondence passes and nearest-neighbour searches per "
-          "call; kept%: share of the queries answered without a search (cache); solve ms: median of the solver stage of a cycle")
+          "call; kept%: share of the queries answered without a search (reuse between stages); solve ms: median of the solver stage of a cycle")
     table(d, "hint trials (the cycle that tries the hypotheses of a scene; solve ms over the cycles accepted from a hypothesis)", HINTS,
           "hints", "hint", by_hint, True)
     table(d, "hint trials in rank order, and on 4 threads (us/ICP is per call on its own thread)", ORDER, "hints", "hint", by_hint, True)

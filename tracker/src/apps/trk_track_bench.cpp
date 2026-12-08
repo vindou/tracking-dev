@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     TrackerConfig cfg;
     std::string err;
     if (!load_tracker_config(cfgp, cfg, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
+    if (!corr.empty() || !opts.empty()) cfg.options_off();   // a variant is what its arguments name
     if (!corr.empty()) cfg.corr_search = corr;
     if (!apply_bench_options(opts, cfg, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 2; }
     Mesh mesh;

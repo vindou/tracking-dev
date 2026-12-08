@@ -88,16 +88,11 @@ bool load_tracker_config(const std::string& path, TrackerConfig& c, std::string&
     num(icp, "table_cell_m", c.table_cell);
     auto flag = [](const Json& o, const char* k, bool& v) { if (o[k].type() == Json::Bool) v = o[k].boolean(); };
     flag(icp, "reuse_between_stages", c.icp_reuse_stages);
-    flag(icp, "correspondence_cache", c.icp_cache);
     flag(icp, "low_level", c.icp_lowlevel);
     flag(icp, "simd", c.icp_simd);
     flag(icp, "list_coordinates", c.icp_list_coords);
-    flag(icp, "gather", c.icp_gather);
-    flag(icp, "sort_points", c.icp_sort_points);
-    flag(icp, "anderson", c.icp_anderson);
     str(icp, "schedule", c.icp_schedule);
     flag(cl, "scene_index", c.scene_index);
-    flag(cl, "fold_backprojection", c.cloud_fold);
     const Json& fc = j["fit_check"];
     inum(fc, "min_points", c.min_points);
     num(fc, "max_rmse_m", c.max_rmse);
@@ -118,6 +113,7 @@ bool load_tracker_config(const std::string& path, TrackerConfig& c, std::string&
     inum(st, "lost_after_rejected", c.lost_after);
     inum(st, "search_after_rejected", c.search_after);
     num(st, "search_time_limit_ms", c.search_time_ms);
+    inum(st, "search_steps_per_cycle", c.search_steps);
     inum(st, "search_orientations", c.search_orientations);
     inum(st, "search_refine_best", c.search_refine_best);
     inum(st, "search_coarse_iterations", c.search_coarse_iterations);
