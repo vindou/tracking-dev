@@ -16,7 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, ubuntu-24.04]
+        include:
+          - os: ubuntu-24.04-arm
+            werror: "ON"
+          # x86-64 is not a target: GCC 13 reports a possibly uninitialized value inside Eigen's SSE code there, so
+          # warnings are errors on arm64 only
+          - os: ubuntu-24.04
+            werror: "OFF"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -24,7 +30,7 @@ jobs:
       # TRK_TUNE=OFF: the default tunes for the Jetson's processor, which the runner need not be
       - name: Build
         run: |
-          cmake -S tracker -B build -DCMAKE_BUILD_TYPE=Release -DTRK_TUNE=OFF
+          cmake -S tracker -B build -DCMAKE_BUILD_TYPE=Release -DTRK_TUNE=OFF -DTRK_WERROR=${{ matrix.werror }}
           cmake --build build -j4
       - name: Unit tests
         run: build/trk_tests
@@ -52,6 +58,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+      # Open3D loads these at import
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libgomp1
       - name: Tests of the model tools
         run: uv run python model_tools/tests.py
       # includes the comparison of flow/deploy/constants.inc with the Python constants it is written from
