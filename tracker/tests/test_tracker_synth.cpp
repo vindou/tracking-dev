@@ -198,8 +198,8 @@ TEST(synth_acquisition_100_poses) {
     if (pf) std::fclose(pf);
     std::printf("  %d poses: track within 1 s with the right pose: %d (%.0f %%); wrong poses accepted: %d; time to track p50/p90/max %.2f/%.2f/%.2f s\n",
                 N, ok, 100.0 * ok / N, wrong, q(t_acq, .5), q(t_acq, .9), q(t_acq, 1));
-    std::printf("  cycle time p50/p99/max %.0f/%.0f/%.0f us (search slice limit %.1f ms)\n", q(cyc, .5), q(cyc, .99),
-                max_cycle_us, test_config().search_time_ms);
+    std::printf("  cycle time p50/p99/max %.0f/%.0f/%.0f us (search slice: %d ICP runs)\n", q(cyc, .5), q(cyc, .99),
+                max_cycle_us, test_config().search_steps);
     CHECK_GE(double(ok), 0.9 * N);
 }
 

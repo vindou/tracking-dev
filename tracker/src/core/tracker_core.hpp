@@ -85,7 +85,7 @@ private:
     bool try_hints(PoseRecord& pose);
     bool try_hints_parallel(PoseRecord& pose);
     void hint_job(int i, int worker);
-    int select_near_into(const Vec3& c, double radius, int max_points, Eigen::Vector3d* out, int* tmp) const;
+    int pick_near(const Vec3& c, double radius, int max_points, int* out, int* tmp) const;
     // ICP with the options of the configuration; adaptive: start at the last stage with enough points in range.
     open3d::pipelines::registration::RegistrationResultPrealloc icp(
             open3d::pipelines::registration::ICPWorkspace& ws, const Eigen::Vector3d* pts, int n, const double* distances,
@@ -122,12 +122,8 @@ private:
     std::vector<Eigen::Vector3d> spts_;     // given to the solver
     std::vector<uint8_t> scam_;
     std::vector<int> sidx_;                 // index in fpts_ of each solver point
-    std::vector<uint64_t> skeys_;           // icp.sort_points: the order along the curve and the copies it is applied from
-    std::vector<Eigen::Vector3d> spts2_;
-    std::vector<uint8_t> scam2_;
-    std::vector<int> sidx2_;
-    void sort_solver_points();
     std::vector<uint8_t> fflag_;            // per filtered point: cloud flag
+    std::vector<uint8_t> best_inlier_;      // hint trials one after another: the flags of the best run so far
     std::vector<Candidate> cand_;
     int npts_ = 0, nf_ = 0, ns_ = 0;
     CropRect crop_[2];
@@ -151,7 +147,8 @@ private:
     int gx_ = 0, gy_ = 0, gz_ = 0;
     std::vector<uint16_t> gcount_;
     std::vector<int32_t> glabel_, gqueue_;
-    std::vector<int32_t> gstart_, gidx_, gsum_, gtmp_;   // scene index: first point of each cell, points by cell, 27-cell sums, scratch
+    std::vector<int32_t> gstart_, gidx_, gsum_;   // scene index: first point of each cell, points by cell, 27-cell sums
+    std::vector<int> gtmp_;                       // scratch: indices of filtered points
     bool index_valid_ = false;
     // Building the index costs about as much as five selections by a scan, so the hint trials use it from this many
     // hints on (speed only; the selected points are the same either way).
@@ -173,8 +170,7 @@ private:
         open3d::pipelines::registration::ICPWorkspace ws;
         std::vector<Eigen::Vector3d> pts;
         std::vector<int> tmp;
-        std::vector<uint64_t> keys;         // icp.sort_points
-        std::vector<Eigen::Vector3d> pts2;
+        std::vector<int> idx;               // index in fpts_ of each of pts
     };
     struct HintResult {
         open3d::pipelines::registration::RegistrationResultPrealloc r;

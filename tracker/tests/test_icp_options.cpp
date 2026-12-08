@@ -25,7 +25,7 @@ const IcpRefData& ref3() {
 struct Fixture {
     geometry::PointCloud target;
     std::unique_ptr<geometry::KDTreeFlann> tree;
-    geometry::ClosestTable table, table_cert;
+    geometry::ClosestTable table;
     std::size_t maxn = 0;
     Fixture() {
         const IcpRefData& d = ref3();
@@ -33,15 +33,14 @@ struct Fixture {
         target.normals_ = d.tn;
         tree.reset(new geometry::KDTreeFlann(target));
         const double cell = geometry::ClosestTable::AutoCell(target, *tree, 0.05);
-        table.Build(target, *tree, cell, 0.05, true, false);
-        table_cert.Build(target, *tree, cell, 0.05, true, true);
+        table.Build(target, *tree, cell, 0.05, true);
         for (const auto& k : d.cases) maxn = std::max(maxn, k.src.size());
     }
     ICPWorkspace workspace(int search, const ICPOptions& opt) const {
         ICPWorkspace w;
         w.Reserve(maxn);
         w.search = search;
-        w.table = opt.cache ? &table_cert : &table;
+        w.table = &table;
         w.opt = opt;
         return w;
     }
@@ -70,9 +69,9 @@ void pose_error(const Eigen::Matrix4d& T, const Eigen::Matrix4d& truth, double& 
 }
 }  // namespace
 
-// Reuse between stages and the correspondence cache, alone and together, with each exact search: the result and the
-// inlier flags are those of the same search without them, bit for bit.
-TEST(icp_reuse_and_cache_do_not_change_the_result) {
+// Reuse between stages with each exact search: the result and the inlier flags are those of the same search without
+// it, bit for bit.
+TEST(icp_reuse_between_stages_does_not_change_the_result) {
     const IcpRefData& d = ref3();
     const Fixture& f = fx();
     const double dist[3] = {0.05, 0.02, 0.01};
@@ -82,75 +81,52 @@ TEST(icp_reuse_and_cache_do_not_change_the_result) {
     const char* names[3] = {"kdtree", "bounded", "table_exact"};
     int total_diff = 0;
     for (int s = 0; s < 3; s++) {
-        ICPOptions none, reuse, cache, both, far;
+        ICPOptions reuse;
         reuse.reuse_stages = true;
-        cache.cache = true;
-        both.reuse_stages = both.cache = true;
-        far = both;
-        far.cert_step = 0.0008;                 // the tree searches: certificates only after small updates
-        ICPWorkspace w0 = f.workspace(searches[s], none);
-        ICPWorkspace w[4] = {f.workspace(searches[s], reuse), f.workspace(searches[s], cache), f.workspace(searches[s], both),
-                             f.workspace(searches[s], far)};
-        int diff[4] = {0, 0, 0, 0}, runs = 0;
+        ICPWorkspace w0 = f.workspace(searches[s], ICPOptions()), w1 = f.workspace(searches[s], reuse);
+        int diff = 0, runs = 0;
         for (const IcpRefCase& k : d.cases)
             for (int j = 0; j < 4; j++, runs++) {
                 const Eigen::Matrix4d init = start(k, j);
                 const RegistrationResultPrealloc a = RegistrationICPPrealloc(k.src.data(), k.src.size(), f.target, *f.tree, dist, 3, init, kernel, crit, w0);
-                for (int o = 0; o < 4; o++) {
-                    const RegistrationResultPrealloc b = RegistrationICPPrealloc(k.src.data(), k.src.size(), f.target, *f.tree, dist, 3, init, kernel, crit, w[o]);
-                    if (!same(a, b) || w0.inlier != w[o].inlier) diff[o]++;
-                }
+                const RegistrationResultPrealloc b = RegistrationICPPrealloc(k.src.data(), k.src.size(), f.target, *f.tree, dist, 3, init, kernel, crit, w1);
+                if (!same(a, b) || w0.inlier != w1.inlier) diff++;
             }
-        const ICPStats& sc = w[1].stats[0];
-        const ICPStats& sr = w[0].stats[0];
-        std::printf("  %-11s %d runs: differ with reuse %d, cache %d, both %d, both and certificates after small updates only %d; "
-                    "cache: %.1f %% of the queries without a search; reuse: %.1f %% of the passes\n", names[s], runs, diff[0], diff[1],
-                    diff[2], diff[3], 100.0 * double(sc.cache_hits) / double(sc.queries), 100.0 * double(sr.reused_passes) / double(sr.passes));
-        for (int o = 0; o < 4; o++) total_diff += diff[o];
+        const ICPStats& sr = w1.stats[0];
+        std::printf("  %-11s %d runs: %d differ with reuse; %.1f %% of the passes without a search\n", names[s], runs, diff,
+                    100.0 * double(sr.reused_passes) / double(sr.passes));
+        total_diff += diff;
     }
     CHECK_EQ(total_diff, 0);
 }
 
-// The certificate of the exact table: the query with it returns what the query without it returns, and within the
-// distance it states, the closest point stays the closest (checked with the tree at moved positions).
-TEST(exact_table_certificate_holds) {
+// The exact table against the tree: the same point (or one at the same distance) for queries near and far from the
+// model, at both ends of the range of radii.
+TEST(exact_table_gives_the_closest_point) {
     const IcpRefData& d = ref3();
     const Fixture& f = fx();
     std::mt19937_64 rng(21);
     std::uniform_real_distribution<double> u(-1, 1);
     std::uniform_int_distribution<int> pick(0, int(d.tp.size()) - 1);
-    int differ = 0, violated = 0, with_cert = 0, none_violated = 0;
-    double sum_safe = 0;
+    int differ = 0, found = 0;
     const int N = 200000;
     for (int k = 0; k < N; k++) {
         const double r = k % 2 ? 0.05 : 0.01;
         const Eigen::Vector3d q = d.tp[std::size_t(pick(rng))] + Eigen::Vector3d(u(rng), u(rng), u(rng)) * (k % 3 == 0 ? 0.07 : 0.008);
         int ia = -1, ib = -1;
         double da = 0, db = 0;
-        geometry::ClosestTable::Cert c;
-        const int na = f.table.SearchExact1(*f.tree, q, r, ia, da), nb = f.table_cert.SearchExactCert(*f.tree, q, r, ib, db, c);
-        if (na != nb || (na == 1 && (ia != ib || da != db))) differ++;
-        const Eigen::Vector3d dir = Eigen::Vector3d(u(rng), u(rng), u(rng)).normalized();
-        int it = -1;
-        double dt = 0;
-        if (c.nn >= 0 && c.safe > 0) {
-            with_cert++;
-            sum_safe += c.safe;
-            f.tree->SearchHybrid1(q + dir * (0.999 * c.safe), 1e9, it, dt);
-            if (it != c.nn) violated++;
-        } else if (c.nn < 0 && c.none > 0) {
-            if (f.tree->SearchHybrid1(q + dir * (0.5 * c.none), 0.499 * c.none, it, dt) > 0) none_violated++;
-        }
+        const int na = f.tree->SearchHybrid1(q, r, ia, da), nb = f.table.SearchExact1(*f.tree, q, r, ib, db);
+        found += nb;
+        // the two compute the squared distance in another order: equal up to rounding, and at the radius either may say "in"
+        const bool edge = std::abs(std::sqrt(na ? da : db) - r) < 1e-12;
+        if (na != nb ? !edge : (na == 1 && ia != ib && std::abs(da - db) > 1e-15)) differ++;
     }
-    std::printf("  %d queries: %d differ from the query without certificate; %d with a certificate (mean %.2f mm), violated %d; "
-                "\"no point in range\" violated %d; table %.1f MB with the full sets, %.1f MB without (%.2f mm cells, lists of %.1f / %.1f "
-                "points, %.2f %% of the cells answered by the tree)\n", N, differ, with_cert, 1e3 * sum_safe / std::max(1, with_cert), violated,
-                none_violated, double(f.table_cert.bytes()) / 1e6, double(f.table.bytes()) / 1e6, f.table.cell() * 1e3, f.table.mean_first(),
-                f.table_cert.mean_full(), 100.0 * f.table.fallback_share());
+    std::printf("  %d queries, %d with a point in range: %d differ from the tree; table %.1f MB, %.2f mm cells, lists of %.1f points, "
+                "%.2f %% of the cells answered by the tree\n", N, found, differ, double(f.table.bytes()) / 1e6, f.table.cell() * 1e3,
+                f.table.mean_first(), 100.0 * f.table.fallback_share());
     CHECK_EQ(differ, 0);
-    CHECK_EQ(violated, 0);
-    CHECK_EQ(none_violated, 0);
-    CHECK_GE(with_cert, N / 4);
+    CHECK_GE(found, N / 4);
+    CHECK_LE(f.table.fallback_share(), 0.01);
 }
 
 // The low-level arithmetic: the same iterations and the same pose up to rounding.
@@ -182,49 +158,42 @@ TEST(icp_low_level_equals_plain_up_to_rounding) {
     CHECK_EQ(iterations_differ, 0);
 }
 
-// Start at a later distance stage, and Anderson acceleration: other iterates, the same pose within the accuracy of the
-// ICP itself. Starts up to 23 degrees / 12 mm from the truth (the last start of start() is beyond what a later stage
-// can be entered with, so the rule must fall back to the full sequence there).
-TEST(icp_adaptive_start_and_anderson_reach_the_same_pose) {
+// Start at a later distance stage: other iterates, the same pose within the accuracy of the ICP itself. Starts up to
+// 23 degrees / 12 mm from the truth (the last start of start() is beyond what a later stage can be entered with, so
+// the rule must fall back to the full sequence there).
+TEST(icp_adaptive_start_reaches_the_same_pose) {
     const IcpRefData& d = ref3();
     const Fixture& f = fx();
     const double dist[3] = {0.05, 0.02, 0.01};
     const TukeyLoss kernel(0.005);
     const ICPConvergenceCriteria crit(1e-5, 1e-5, 30);
-    ICPOptions adaptive, anderson;
+    ICPOptions adaptive;
     adaptive.adaptive_start = true;
     adaptive.start_min_fitness = 0.6;
-    anderson.anderson = true;
-    ICPWorkspace w[3] = {f.workspace(ICPWorkspace::kKDTree, ICPOptions()), f.workspace(ICPWorkspace::kKDTree, adaptive),
-                         f.workspace(ICPWorkspace::kKDTree, anderson)};
-    int runs = 0, good[3] = {0, 0, 0};
-    double worst[3] = {0, 0, 0};
+    ICPWorkspace w[2] = {f.workspace(ICPWorkspace::kKDTree, ICPOptions()), f.workspace(ICPWorkspace::kKDTree, adaptive)};
+    int runs = 0, good[2] = {0, 0};
+    double worst = 0;
     for (const IcpRefCase& k : d.cases)
         for (int j = 0; j < 4; j++, runs++) {
             const Eigen::Matrix4d init = start(k, j);
-            RegistrationResultPrealloc r[3];
-            bool ok[3];
-            for (int o = 0; o < 3; o++) {
+            RegistrationResultPrealloc r[2];
+            bool ok[2];
+            for (int o = 0; o < 2; o++) {
                 r[o] = RegistrationICPPrealloc(k.src.data(), k.src.size(), f.target, *f.tree, dist, 3, init, kernel, crit, w[o]);
                 double mm, deg;
                 pose_error(r[o].transformation, k.truth, mm, deg);
                 ok[o] = mm < 2.0 && deg < 1.0;
                 good[o] += ok[o];
             }
-            for (int o = 1; o < 3; o++) {        // where both are at the truth: how far apart
-                double mm, deg;
-                pose_error(r[o].transformation, r[0].transformation, mm, deg);
-                if (ok[0] && ok[o]) worst[o] = std::max(worst[o], mm);
-            }
+            double mm, deg;                      // where both are at the truth: how far apart
+            pose_error(r[1].transformation, r[0].transformation, mm, deg);
+            if (ok[0] && ok[1]) worst = std::max(worst, mm);
         }
-    const ICPStats &s0 = w[0].stats[0], &s1 = w[1].stats[0], &s2 = w[2].stats[0];
-    std::printf("  %d runs, within 2 mm / 1 deg of the truth: plain %d, adaptive start %d, Anderson %d; largest distance to the plain "
-                "result where both are %.2f / %.2f mm; passes per run %.1f / %.1f / %.1f; stages skipped %llu; Anderson steps kept %llu, undone %llu, "
-                "not tried %llu\n", runs, good[0], good[1], good[2], worst[1], worst[2], double(s0.passes) / runs, double(s1.passes) / runs,
-                double(s2.passes) / runs, (unsigned long long)s1.skipped_stages, (unsigned long long)s2.aa_accepted,
-                (unsigned long long)s2.aa_rejected, (unsigned long long)s2.aa_screened);
+    const ICPStats &s0 = w[0].stats[0], &s1 = w[1].stats[0];
+    std::printf("  %d runs, within 2 mm / 1 deg of the truth: plain %d, adaptive start %d; largest distance to the plain result where "
+                "both are %.2f mm; passes per run %.1f / %.1f; stages skipped %llu\n", runs, good[0], good[1], worst,
+                double(s0.passes) / runs, double(s1.passes) / runs, (unsigned long long)s1.skipped_stages);
     CHECK_GE(good[1], good[0] - runs / 50);
-    CHECK_GE(good[2], good[0] - runs / 50);
     CHECK_GE(s1.skipped_stages, uint64_t(runs / 4));
 }
 
@@ -253,6 +222,7 @@ TEST(scene_index_and_hint_early_stop_do_not_change_the_cycle) {
         for (int v = 0; v < 4; v++) {
             TrackerConfig cfg = test_config();
             cfg.search_time_ms = 1e6;
+            cfg.search_steps = 0;
             cfg.scene_index = v == 1;
             if (v >= 2) {
                 cfg.hint_threads = 4;
@@ -328,13 +298,12 @@ TEST(icp_simd_equals_plain_up_to_rounding) {
     CHECK_LE(worst, 1e-9);
 }
 
-// The data layout experiments. The table whose lists hold coordinates gives the answer of the index lists bit for bit;
-// the gathered accumulation and another order of the points change the sums' order only.
-TEST(icp_layout_experiments_equal_plain_up_to_rounding) {
+// The table whose lists hold coordinates gives the answer of the index lists bit for bit, and so does the ICP on it.
+TEST(table_with_coordinates_equals_the_index_lists) {
     const IcpRefData& d = ref3();
     const Fixture& f = fx();
     geometry::ClosestTable coords;
-    coords.Build(f.target, *f.tree, f.table.cell(), 0.05, true, false, true);
+    coords.Build(f.target, *f.tree, f.table.cell(), 0.05, true, true);
     CHECK(coords.has_coordinates());
     std::mt19937_64 rng(37);
     std::uniform_real_distribution<double> u(-1, 1);
@@ -352,14 +321,11 @@ TEST(icp_layout_experiments_equal_plain_up_to_rounding) {
     const TukeyLoss tukey(0.005);
     const L2Loss l2;
     const ICPConvergenceCriteria crit(1e-5, 1e-5, 30);
-    ICPOptions simd, gather;
+    ICPOptions simd;
     simd.simd = true;
-    gather.simd = gather.gather = true;
-    ICPWorkspace w0 = f.workspace(ICPWorkspace::kTableExact, simd), wc = f.workspace(ICPWorkspace::kTableExact, simd),
-                 wg = f.workspace(ICPWorkspace::kTableExact, gather);
+    ICPWorkspace w0 = f.workspace(ICPWorkspace::kTableExact, simd), wc = f.workspace(ICPWorkspace::kTableExact, simd);
     wc.table = &coords;
-    int runs = 0, coords_differ = 0, iterations_differ = 0, inliers_differ = 0;
-    double worst = 0;
+    int runs = 0, coords_differ = 0;
     for (const IcpRefCase& k : d.cases)
         for (int j = 0; j < 4; j++, runs++) {
             const RobustKernel& kernel = j == 3 ? static_cast<const RobustKernel&>(l2) : tukey;
@@ -367,19 +333,38 @@ TEST(icp_layout_experiments_equal_plain_up_to_rounding) {
             const std::size_t n = k.src.size() - std::size_t(j % 2);
             const RegistrationResultPrealloc a = RegistrationICPPrealloc(k.src.data(), n, f.target, *f.tree, dist, 3, init, kernel, crit, w0);
             const RegistrationResultPrealloc b = RegistrationICPPrealloc(k.src.data(), n, f.target, *f.tree, dist, 3, init, kernel, crit, wc);
-            const RegistrationResultPrealloc c = RegistrationICPPrealloc(k.src.data(), n, f.target, *f.tree, dist, 3, init, kernel, crit, wg);
             coords_differ += !same(a, b) || w0.inlier != wc.inlier;
-            iterations_differ += a.num_iteration != c.num_iteration;
-            inliers_differ += w0.inlier != wg.inlier;
-            worst = std::max(worst, (a.transformation - c.transformation).cwiseAbs().maxCoeff());
         }
-    std::printf("  lists with coordinates: %d of 200000 queries differ, %d of %d ICP runs differ; table %.1f MB against %.1f MB\n"
-                "  gathered: %d runs with another number of iterations, %d with other inliers, largest difference of a pose entry %.1e\n",
-                query_differ, coords_differ, runs, double(coords.bytes()) / 1e6, double(f.table.bytes()) / 1e6, iterations_differ,
-                inliers_differ, worst);
+    std::printf("  lists with coordinates: %d of 200000 queries differ, %d of %d ICP runs differ; table %.1f MB against %.1f MB\n",
+                query_differ, coords_differ, runs, double(coords.bytes()) / 1e6, double(f.table.bytes()) / 1e6);
     CHECK_EQ(query_differ, 0);
     CHECK_EQ(coords_differ, 0);
-    CHECK_EQ(iterations_differ, 0);
-    CHECK_EQ(inliers_differ, 0);
+}
+
+// The 6x6 system returned with the result. A run that ends converged returns the system of its last iteration; one that
+// runs out of iterations returns the system at the pose it ended at: the one a further iteration would start from.
+TEST(icp_system_belongs_to_the_final_pose_without_convergence) {
+    const IcpRefData& d = ref3();
+    const Fixture& f = fx();
+    const double dist[1] = {0.02};
+    const TukeyLoss kernel(0.005);
+    ICPWorkspace w = f.workspace(ICPWorkspace::kKDTree, ICPOptions());
+    int runs = 0, cut_short = 0;
+    double worst = 0;
+    for (const IcpRefCase& k : d.cases) {
+        const Eigen::Matrix4d init = start(k, 1);
+        // two iterations, then one more from where they ended: its first system is the system at that pose
+        const RegistrationResultPrealloc a = RegistrationICPPrealloc(k.src.data(), k.src.size(), f.target, *f.tree, dist, 1, init, kernel,
+                                                                     ICPConvergenceCriteria(0.0, 0.0, 2), w);
+        const RegistrationResultPrealloc b = RegistrationICPPrealloc(k.src.data(), k.src.size(), f.target, *f.tree, dist, 1,
+                                                                     a.transformation, kernel, ICPConvergenceCriteria(1e9, 1e9, 1), w);
+        runs++;
+        cut_short += a.num_iteration == 2;
+        worst = std::max(worst, (a.JTJ - b.JTJ).cwiseAbs().maxCoeff() / b.JTJ.cwiseAbs().maxCoeff());
+        CHECK(a.has_system && b.has_system);
+    }
+    std::printf("  %d runs cut short after 2 iterations of %d: largest relative difference of the returned 6x6 matrix to the one at the "
+                "final pose %.1e\n", cut_short, runs, worst);
+    CHECK_EQ(cut_short, runs);
     CHECK_LE(worst, 1e-9);
 }

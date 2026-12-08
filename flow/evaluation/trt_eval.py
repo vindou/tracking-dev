@@ -14,14 +14,14 @@ import subprocess
 import numpy as np
 import torch
 
-from ..core import rig as rigmod
+from ..core import model, rig as rigmod
 from ..datagen.make_data import load_eval
 from ..export import graphs as export
 from ..reference import propose
 from . import evaluate
 
 ROOT = propose.ROOT
-N = 512
+N = model.N_POINTS
 REMOTE = "flow_probe/frozen"
 
 
@@ -89,7 +89,7 @@ def run_pass(ev, d, tag, rig, n):
         for i, cat, T, depth, _ in load_eval(ev):
             proposer(i, depth)
     else:
-        propose.write_hints(ev, rig, proposer, 16)
+        propose.write_hints(ev, rig, proposer, propose.N_HINTS)
     return eng
 
 

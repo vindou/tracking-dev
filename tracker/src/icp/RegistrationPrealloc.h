@@ -13,15 +13,12 @@
 //    workspace, the JTJ reduction is a template loop instead of std::function;
 //  - a sequence of correspondence distances (each stage starts from the previous result);
 //  - the 6x6 matrix (JTJ, JTr) of the last iteration is returned, with the weight sum and the centroid of the matched
-//    source points (normalization of the 6x6 matrix).
+//    source points (normalization of the 6x6 matrix). If the last stage ends without convergence, it is computed once
+//    more at the final pose.
 // With a single distance the result equals RegistrationICP (reference test tests/test_icp.cpp).
 // Options (ICPOptions, all off by default: the code path above), docs/tracker/DESIGN.md section 15:
 //  - reuse_stages: the correspondences of the first evaluation of a distance stage are those of the last evaluation
 //    of the stage before, restricted to the new distance (the points have not moved). Same result.
-//  - cache: a correspondence is kept without a search while a certificate says that it is still the closest point
-//    (the point has moved less than half the difference between its distance to the closest and to the second closest
-//    target point), and "no point in range" is kept while the point has moved less than the margin to the range.
-//    Same result.
 //  - lowlevel: the point transform without the homogeneous division, the kernel weight without the virtual call, the
 //    lower triangle of the 6x6 matrix only. The same numbers up to rounding.
 //  - simd: lowlevel with NEON instructions written by hand (arm64; elsewhere it is lowlevel): two points per step in
@@ -29,9 +26,6 @@
 //    table cells of the points ahead fetched into the cache. The same correspondences; numbers up to rounding.
 //  - adaptive_start: the run starts at the last distance stage whose share of points in range, at the initial pose,
 //    is at least start_min_fitness (the stages before it are for poses farther away). Not the same result.
-//  - anderson: Anderson acceleration of the iteration within a stage (Zhang, Yao, Deng: Fast and Robust Iterative
-//    Closest Point, 2020), with the paper's safeguard (an accelerated step is kept only if the robust energy goes
-//    down). Not the same result.
 //  - stop / rank: the run ends early (cancelled = true) once *stop < rank (hint trials in rank order).
 #pragma once
 
@@ -53,29 +47,21 @@ namespace registration {
 
 struct ICPOptions {
     bool reuse_stages = false;
-    bool cache = false;
     bool lowlevel = false;
     bool simd = false;
-    bool gather = false;                      ///< with simd (arm64): matched points, model points and normals copied side by side; two correspondences per step
     bool adaptive_start = false;
     double start_min_fitness = 0.6;
-    bool anderson = false;
-    double length = 0.1;                      ///< anderson: a length of the size of the object (weights rotation against translation)
-    /// cache with the tree searches: the certificate needs the second closest point (a search for two), so it is taken
-    /// only after an update that moves the points less than this (0: always). Speed only.
-    double cert_step = 0.0;
     const std::atomic<int> *stop = nullptr;
     int rank = 0;
 };
 
 /// Counters of the kernel (benchmarks; summed over the calls with this workspace).
 struct ICPStats {
-    uint64_t calls = 0, ns = 0, iterations = 0, passes = 0, reused_passes = 0, queries = 0, cache_hits = 0, searches = 0,
-             skipped_stages = 0, cancelled = 0, aa_accepted = 0, aa_rejected = 0, aa_screened = 0;
+    uint64_t calls = 0, ns = 0, iterations = 0, passes = 0, reused_passes = 0, queries = 0, searches = 0, skipped_stages = 0,
+             cancelled = 0;
     void add(const ICPStats &o) {
         calls += o.calls; ns += o.ns; iterations += o.iterations; passes += o.passes; reused_passes += o.reused_passes;
-        queries += o.queries; cache_hits += o.cache_hits; searches += o.searches; skipped_stages += o.skipped_stages;
-        cancelled += o.cancelled; aa_accepted += o.aa_accepted; aa_rejected += o.aa_rejected; aa_screened += o.aa_screened;
+        queries += o.queries; searches += o.searches; skipped_stages += o.skipped_stages; cancelled += o.cancelled;
     }
 };
 
@@ -101,13 +87,6 @@ struct ICPWorkspace {
     // of range); nn < 0: no target point within none.
     std::vector<int> nn;
     std::vector<double> nd2, none;
-    // Certificates of the cache: where the point was (cq); cnn >= 0: that target point is the closest within cval
-    // (squared) of cq; cnn == -1: no target point within cval of cq; cnn == -2: none.
-    std::vector<Eigen::Vector3d> cq;
-    std::vector<int> cnn;
-    std::vector<double> cval;
-    std::vector<double> g[9];                 ///< gather: source x y z, target x y z, normal x y z of each correspondence
-    std::vector<Eigen::Vector3d> trial;       ///< anderson: the points at the plain step (kept while the accelerated one is tried)
     /// Allocates and writes the arrays once (resident from the start; the capacity stays after clear()).
     void Reserve(std::size_t max_points) {
         pcd.assign(max_points, Eigen::Vector3d::Zero());
@@ -117,11 +96,6 @@ struct ICPWorkspace {
         nn.assign(max_points, -1);
         nd2.assign(max_points, 0.0);
         none.assign(max_points, 0.0);
-        cq.assign(max_points, Eigen::Vector3d::Zero());
-        cnn.assign(max_points, -2);
-        cval.assign(max_points, 0.0);
-        trial.assign(max_points, Eigen::Vector3d::Zero());
-        for (auto &v : g) v.assign(max_points + 2, 0.0);
         pcd.clear();
         corres.clear();
         inlier.clear();

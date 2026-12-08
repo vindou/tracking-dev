@@ -39,71 +39,55 @@ track() {
 }
 H=$B/trk_hint_eval
 if [ -n "$BASE" ]; then
-    hints before_kdtree "$BASE/trk_hint_eval"
+    hints before_kdtree "$BASE/trk_hint_eval" --corr kdtree
     hints before_table_exact "$BASE/trk_hint_eval" --corr table_exact
-    search before_kdtree "$BASE/trk_hint_eval"
+    search before_kdtree "$BASE/trk_hint_eval" --corr kdtree
     search before_table_exact "$BASE/trk_hint_eval" --corr table_exact
 fi
+# Every variant names its search: the configuration file may have options switched on, and a variant is what its
+# arguments say (--corr or --opt make the tools start from all options off).
 # one option at a time on the KD-tree (the port) and on the exact table, then combined
-hints kdtree $H
-hints kdtree+reuse $H --opt reuse
-hints kdtree+cache $H --opt cache
-hints kdtree+lowlevel $H --opt lowlevel
-hints kdtree+simd $H --opt simd
-hints kdtree+fastpath $H --opt fastpath
-hints kdtree+anderson $H --opt anderson
-hints kdtree+index $H --opt index
+hints kdtree $H --corr kdtree
+hints kdtree+reuse $H --corr kdtree --opt reuse
+hints kdtree+lowlevel $H --corr kdtree --opt lowlevel
+hints kdtree+simd $H --corr kdtree --opt simd
+hints kdtree+fastpath $H --corr kdtree --opt fastpath
+hints kdtree+index $H --corr kdtree --opt index
 hints bounded $H --corr bounded
-hints bounded+cache $H --corr bounded --opt cache
 hints table $H --corr table_exact
 hints table+reuse $H --corr table_exact --opt reuse
-hints table+cache $H --corr table_exact --opt cache
 hints table+lowlevel $H --corr table_exact --opt lowlevel
 hints table+simd $H --corr table_exact --opt simd
 hints table+fastpath $H --corr table_exact --opt fastpath
-hints table+anderson $H --corr table_exact --opt anderson
 hints table+index $H --corr table_exact --opt index
 hints table+exact_options $H --corr table_exact --opt reuse,lowlevel,index
 hints table+all $H --corr table_exact --opt reuse,lowlevel,index,fastpath
 hints table+exact_simd $H --corr table_exact --opt reuse,simd,index
 hints table+all_simd $H --corr table_exact --opt reuse,simd,index,fastpath
-# data layout experiments on top of simd
 hints table+simd+coords $H --corr table_exact --opt simd,coords
-hints table+simd+gather $H --corr table_exact --opt simd,gather
-hints table+simd+sort $H --corr table_exact --opt simd,sort
-hints table+simd+layout $H --corr table_exact --opt simd,coords,gather,sort
-hints table+exact_layout $H --corr table_exact --opt reuse,simd,index,coords,gather,sort
-hints table+all_layout $H --corr table_exact --opt reuse,simd,index,fastpath,coords,gather,sort
 hints table+exact_simd+coords $H --corr table_exact --opt reuse,simd,index,coords
-hints table+exact_simd+coords+gather $H --corr table_exact --opt reuse,simd,index,coords,gather
 # hint trials in rank order (the first passing one is accepted): one after another, on 4 threads, with the early end
 hints first $H --corr table_exact --opt first
 hints first+threads4 $H --corr table_exact --opt first --hint-threads 4
 hints first+threads4+earlystop $H --corr table_exact --opt first,earlystop --hint-threads 4
 hints threads4 $H --corr table_exact --hint-threads 4
-search kdtree $H
-search kdtree+index $H --opt index
-search kdtree+reuse $H --opt reuse
-search kdtree+cache $H --opt cache
-search kdtree+lowlevel $H --opt lowlevel
+search kdtree $H --corr kdtree
+search kdtree+index $H --corr kdtree --opt index
+search kdtree+reuse $H --corr kdtree --opt reuse
+search kdtree+lowlevel $H --corr kdtree --opt lowlevel
 search table $H --corr table_exact
 search table+index $H --corr table_exact --opt index
 search table+exact_options $H --corr table_exact --opt reuse,lowlevel,index
 search table+simd $H --corr table_exact --opt simd
 search table+exact_simd $H --corr table_exact --opt reuse,simd,index
 search table+simd+coords $H --corr table_exact --opt simd,coords
-search table+simd+layout $H --corr table_exact --opt simd,coords,gather,sort
-search table+exact_layout $H --corr table_exact --opt reuse,simd,index,coords,gather,sort
-track kdtree
-track kdtree+reuse --opt reuse
-track kdtree+cache --opt cache
-track kdtree+lowlevel --opt lowlevel
-track kdtree+simd --opt simd
-track kdtree+schedule --opt schedule
-track kdtree+anderson --opt anderson
+track kdtree --corr kdtree
+track kdtree+reuse --corr kdtree --opt reuse
+track kdtree+lowlevel --corr kdtree --opt lowlevel
+track kdtree+simd --corr kdtree --opt simd
+track kdtree+schedule --corr kdtree --opt schedule
 track table --corr table_exact
 track table+reuse --corr table_exact --opt reuse
-track table+cache --corr table_exact --opt cache
 track table+lowlevel --corr table_exact --opt lowlevel
 track table+simd --corr table_exact --opt simd
 track table+schedule --corr table_exact --opt schedule
@@ -112,10 +96,4 @@ track table+all --corr table_exact --opt reuse,lowlevel,schedule
 track table+exact_simd --corr table_exact --opt reuse,simd
 track table+all_simd --corr table_exact --opt reuse,simd,schedule
 track table+simd+coords --corr table_exact --opt simd,coords
-track table+simd+gather --corr table_exact --opt simd,gather
-track table+simd+sort --corr table_exact --opt simd,sort
-track table+simd+layout --corr table_exact --opt simd,coords,gather,sort
-track table+exact_layout --corr table_exact --opt reuse,simd,coords,gather,sort
-track table+all_layout --corr table_exact --opt reuse,simd,schedule,coords,gather,sort
 track table+exact_simd+coords --corr table_exact --opt reuse,simd,coords
-track table+exact_simd+coords+gather --corr table_exact --opt reuse,simd,coords,gather

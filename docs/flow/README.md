@@ -254,7 +254,7 @@ Pose z = (q, p): rotation of the object in the rig frame and position of the mod
 - **Input.** 512 measured points within 0.16 m of a seed position, in the body frame of the current pose. Per
   point, 19 numbers: position, camera, the vector to the closest point of the CAD surface with its normal, the
   point-to-plane residual r, and r n, r (x cross n) (the terms of an ICP step). The closest-point table is a 128^3
-  grid (`flow/data/table.npy`).
+  grid (`flow/checkpoints/table.npy`).
 - **Network** (`model.FlowNet`). PointNet style, 1.18 M parameters. Outputs the velocity (6 numbers) and a per-point
   object / clutter logit.
 - **Proposals** (`propose.py`). (1) Position: 32 seeds spread over the cloud, each integrated from a random rotation;
@@ -281,15 +281,15 @@ The folder is split by what the code is for. Each stage imports only `core/` and
 
 | folder | stage | files |
 |---|---|---|
-| `core/` | shared by every stage | `model.py` (constants, closest-point table and per-point features, `FlowNet`, the field, the solver, training pairs), `verifier.py` (refinement `icp`, `Verifier`), `rig.py` (cameras, work volume, cloud of a depth pair), `geom.py` (rotations) |
+| `core/` | shared by every stage | `model.py` (constants, closest-point table and per-point features, `FlowNet`, the field, the solver, training pairs), `verifier.py` (refinement `icp`, `Verifier`), `rig.py` (cameras, work volume and object of the tracker configuration, cloud of a depth pair), `geom.py` (rotations) |
 | `datagen/` | data generation | `scene.py` (synthetic scenes: clutter, sensor model, rendering), `make_data.py` (training shards and evaluation sets; reader of evaluation sets) |
 | `training/` | training | `train.py` (flow matching of `FlowNet`, closest-point table), `train_verifier.py` (the verifier) |
 | `reference/` | the pipeline in PyTorch | `propose.py` (depth pair -> hypotheses for the tracker): the definition of the pipeline that `export/` turns into graphs and that `evaluation/` and `training/` check models with on a workstation. Not what runs on the Jetson |
-| `export/` | from checkpoint to ONNX graphs | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes) |
-| `deploy/` | inference on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc` (`trk_flow`: the inference process, C++, runs the TensorRT engines in float16 and feeds the tracker's hint buffer), `build_jetson.sh`, `graphs/` (the deployed ONNX graphs, Git LFS), `build_engines.sh` (builds and times the engines on the Jetson from a folder of graphs), `live.py` (the same process in Python with numpy and TensorRT, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
+| `export/` | from checkpoint to ONNX graphs | `graphs.py` (ONNX graphs for TensorRT, `FastNet`: the rearranged network, inputs and reference outputs of scenes), `constants.py` (writes `deploy/constants.inc`) |
+| `deploy/` | inference on the Jetson | `trk_flow.cpp`, `CMakeLists.txt`, `orientations.inc`, `constants.inc` (`trk_flow`: the inference process, C++, runs the TensorRT engines in float16 and feeds the tracker's hint buffer), `build_jetson.sh`, `graphs/` (the deployed ONNX graphs, Git LFS), `build_engines.sh` (builds and times the engines on the Jetson from a folder of graphs), `live.py` (the same process in Python with numpy and TensorRT, reference for `trk_flow`), `trt_run.py` (runs engines; numpy and `tensorrt` only) |
 | `evaluation/` | evaluation and demo | `evaluate.py`, `compare.py` (tracker runs and the table; paired comparison with the exact sign test), `remote_eval.sh` (proposals on the GPU machine, tracker runs on the Mac), `trt_eval.py` (the evaluation set through the engines), `replay.py` (PyTorch on the engine inputs written by `trk_flow --dump`), `live_test.sh`, `live_eval.py` (live test on the Jetson without cameras, and its table), `demo.py` (viser demo) |
 | `checkpoints/` | the released model (Git LFS) | `flow.pt`, `verifier.pt`, `table.npy` (closest-point table of the object): the defaults of `reference/`, `export/` and `evaluation/`. `deploy/graphs/` is their export |
-| `tests.py` | | checks of the mathematics |
+| `tests.py` | | checks of the mathematics; `deploy/constants.inc`, `deploy/live.py` and `deploy/orientations.inc` against the Python code; the released table against the configured object |
 
 The deployed path is `training/` (checkpoint) -> `export/` (ONNX graphs, then TensorRT engines built on the Jetson) ->
 `deploy/` (`trk_flow` runs the engines). PyTorch is not on that path at run time: nothing in `deploy/` imports torch or
@@ -315,6 +315,7 @@ seeds by the commands below.
 
 ```
 uv run python -m flow.tests
+uv run python -m flow.export.constants                                       # flow/deploy/constants.inc, after a change of a constant it holds (see "Changing the object")
 uv run python -m flow.datagen.make_data train --n 24000                    # about 40 min on 8 cores, 1.0 GB
 uv run python -m flow.datagen.make_data eval --per-cat 320 --out flow/data/eval2 --seed 770001
 uv run python -m flow.training.train --make-table                           # closest-point table flow/checkpoints/table.npy (needs open3d; already in git)
@@ -347,6 +348,84 @@ before using it.
 An evaluation folder holds links to `scenes.bin`, `meta.npz` and `baseline.csv` of the scene set
 (`flow/evaluation/remote_eval.sh` makes them). Compare models through the tracker, not on the validation numbers of the
 trainer: three times a model that looked better on validation was not better through the tracker.
+
+## Changing the object
+
+The tracker is model-agnostic: it builds its structures from the file named in `tracker/config/tracker.json`. The
+flow module is not: the networks are trained on renderings of one object, and the checkpoints, the closest-point
+table and the ONNX graphs are of that object (`models/test_object`, 103 x 93 x 68 mm, 74 mm from the centroid to
+the farthest point). A new CAD model means the steps below, in this order. Not done so far with a second object.
+
+1. **Model files.** `uv run python model_tools/make_model.py path/to/part.step` writes `models/part.stl`,
+   `part.model` and `part.model.json` (docs/model_tools/README.md).
+2. **Configuration.** Set `model_file` and `mesh_file` in `tracker/config/tracker.json`. This is the only place
+   that names the object: the tracker reads it, `trk_flow` gets the centroid through the tracker library, and
+   `flow/core/rig.py` reads the same two entries (mesh for the rendering and the table, model points, centroid) with
+   the camera poses and the work volume. To keep the tracker's file as it is, name another configuration with
+   `FLOW_TRACKER_CONFIG=path/to/other.json` (every `flow` command; relative to the repository root or absolute).
+3. **Sizes.** The constants below were chosen for the test object. An object of about the same size needs no
+   change; for another size, change them before step 4, because they are trained into the model.
+
+   | constant | value | file | meaning |
+   |---|---|---|---|
+   | `SET_RADIUS` | 0.16 m | `core/model.py` | points within this distance of a seed are the input |
+   | `SEED_MAX` | 0.08 m | `core/model.py` | training seeds lie within this distance of the centroid |
+   | `TABLE_HALF`, `TABLE_G` | 0.20 m, 128 | `core/model.py` | half-width and cells of the closest-point table (3.1 mm cells); outside it the lookup is constant |
+   | `POS_SCALE`, `SIGMA_POS`, `RES_SCALE` | 0.1 m, 0.4, 0.03 m | `core/model.py` | units of the translation, width of the source, unit of the residuals |
+   | 0.13 m, 0.02 m | | `core/model.py`, `features()` | the "near the centroid" feature (not named) |
+   | `STORE_RADIUS`, `MAX_PTS` | 0.26 m, 6144 | `datagen/make_data.py` | points kept per training scene; `STORE_RADIUS` must be at least `SET_RADIUS + SEED_MAX` |
+   | `SEED_CELL`, `CENTER_TOL`, `GROUP_TOL_M`, `GROUP_TOL_DEG` | 0.03 m, 0.03 m, 0.015 m, 15 degrees | `reference/propose.py` | seed cells, grouping of positions and of hypotheses |
+   | `d0`, `d1` of `icp()` | 0.020 m, 0.008 m | `core/verifier.py` | correspondence distances of the refinement |
+   | hand, rod and clutter sizes; `sample_pose` | | `datagen/scene.py` | the hand is sized to hold the test object; depth range 0.27 to 0.72 m |
+
+   `MIN_SCORE` (0.85, `reference/propose.py`) was chosen on scenes of the test object; choose it again in step 7.
+   After a change of `SET_RADIUS`, `N_POINTS`, `MIN_SCORE`, the image size, the stride or a constant of the
+   "Sizes and tolerances" block of `propose.py`: `uv run python -m flow.export.constants` (step 9 says why).
+4. **Table.** `uv run python -m flow.training.train --make-table` writes `flow/checkpoints/table.npy` from the
+   configured mesh, relative to the centroid of the model points. Also needed after `make_model.py` was run again on
+   the same part with other `--points` or `--seed`: the centroid moves with the points.
+5. **Data.** Delete `flow/data/train` first (`make_data train` keeps the shards it finds), then the two
+   `flow.datagen.make_data` commands of "Run". The existing evaluation sets (`eval2`, `eval_demo`, `eval3`) and
+   their `baseline.csv` are of the old object.
+6. **Training.** `flow.training.train`, then `flow.training.train_verifier`, on the GPU machine with the new table
+   and data. The verifier checkpoint holds 256 model points taken from the table.
+7. **Evaluation and release.** `flow.evaluation.evaluate` on the new evaluation set; copy the two `model.pt` to
+   `flow/checkpoints/` ("Run").
+8. **Graphs and engines.** `flow.export.graphs --deploy --act tanh_gelu --out flow/deploy/graphs`, then
+   `flow/deploy/build_engines.sh start NAME` on the Jetson.
+9. **Jetson.** `tracker/tools/sync_to_jetson.sh` (copies `tracker/` with the configuration and `models/`), then
+   `flow/deploy/build_jetson.sh`; run `trk_flow --engines ~/flow_probe/NAME`.
+10. **Check.** `uv run python -m flow.tests`, then commit `models/`, the configuration, `flow/checkpoints/`,
+    `flow/deploy/graphs/` and, if it changed, `flow/deploy/constants.inc`.
+
+Derived, nothing to edit:
+
+- Centroid, model points, mesh, camera poses and work volume: from the configuration, in Python (`Rig`) and in
+  `trk_flow` (tracker library).
+- The constants of `trk_flow.cpp` that the Python code also has (seeds, positions, orientations, points per set,
+  hints, `SET_RADIUS`, seed cell, minimum score, grouping tolerances, stride, cloud size): `trk_flow.cpp` includes
+  `flow/deploy/constants.inc`, which `flow.export.constants` writes from `core/model.py`, `core/rig.py` and
+  `reference/propose.py`. The file is in git because the Jetson gets only `flow/deploy/`; `flow.tests` fails if it is
+  not the one the code gives. The sizes of the engine tensors are checked by `trk_flow` when it starts.
+- `flow/export/graphs.py`, `flow/evaluation/replay.py` and `trt_eval.py` take their sizes from `propose.py` and
+  `model.py`.
+
+Not derived:
+
+- **The ONNX graphs and the engines** contain the closest-point table (128^3 x 6 numbers in each graph), the
+  verifier's model points, the solver steps and the constants of `core/model.py` (`SET_RADIUS`, `RES_SCALE`,
+  `POS_SCALE`, `TABLE_HALF`) as constants. Nothing reads them back out, and the graphs carry no name of the object:
+  a changed object or constant reaches the Jetson only through steps 4 to 9. `deploy.json` next to the graphs
+  records only the solver steps and the activation.
+- **`table.npy` and the checkpoints** do not say which object they are of. `flow.tests` checks that the model points
+  of the configured object lie on the surface in `flow/checkpoints/table.npy` (within one cell); it cannot check
+  the two networks.
+- **`flow/deploy/live.py`** runs on the Jetson without the rest of `flow/` and keeps its own copies of the
+  constants; `flow.tests` compares them with the code.
+- **Camera intrinsics and image size** (`INTR`, `W`, `H` in `core/rig.py`) are those of the two cameras of this
+  rig, used for the rendering and the cloud in Python; the tracker and `trk_flow` take theirs from the capture
+  buffer or the tracker library. They belong to the rig, not to the object.
+- `flow/evaluation/demo.py` shows `models/rig.stl` if it is there (display only).
 
 ## Fresh scenes and robustness (2026-11-28 and 29)
 

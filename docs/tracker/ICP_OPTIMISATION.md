@@ -1,6 +1,6 @@
 # ICP kernel: what each optimisation gives
 
-2026-12-07. Measured on the Jetson Orin (6 cores, GCC 11.4, `-mcpu=cortex-a78ae`). The options are described in
+2026-12-07, state of the code 2026-12-08. Measured on the Jetson Orin (6 cores, GCC 11.4, `-mcpu=cortex-a78ae`). The options are described in
 [DESIGN.md](DESIGN.md) section 15; this is the account of what they are worth.
 
 ## Result
@@ -21,17 +21,19 @@ scene index. They give the same verdict on every one of the 800 evaluation scene
 errors on the track sequences; poses agree to rounding (1e-15). The last column adds the two options that shorten
 the distance schedule; they are faster and not the same (below).
 
-Recommended:
+State of the code (2026-12-08):
 
-- **Turn on now:** `icp.correspondence_search: table_exact`, `icp.reuse_between_stages`, `icp.simd`,
-  `cloud.scene_index`. `icp.list_coordinates` adds 4 % on hint trials and nothing in track state, for 5.7 MB of
-  memory; optional.
-- **After a check on the real camera:** `icp.schedule: by_state`. It changed no cycle's validity on the synthetic
-  sequences and the error went down slightly (0.193 mm against 0.202).
-- **Leave off:** `hints.fast_path` until its five extra wrong poses are understood; `icp.correspondence_cache` with
-  the table; `icp.anderson`; `icp.gather`; `icp.sort_points`.
-
-Nothing is switched on in the deployed `tracker.json`; every option is off by default.
+- **Switched on in `config/tracker.json`:** `icp.correspondence_search: table_exact`, `icp.reuse_between_stages`,
+  `icp.simd`, `cloud.scene_index`: the exact options.
+- **Available, off:**
+  - `icp.list_coordinates`: 4 % on hint trials, nothing in track state, 5.7 MB of memory.
+  - `icp.schedule: by_state`: to be checked on the real camera first. It changed no cycle's validity on the
+    synthetic sequences and the error went down slightly (0.193 mm against 0.202).
+  - `hints.fast_path`: not with `hints.accept: best` (see "The fast path" below).
+  - `hints.accept: first`, `hints.early_stop`.
+- **Taken out of the code again** after the measurements below: the certified correspondence cache, Anderson
+  acceleration, the gathered sums, the sorted points, the folded back-projection of the cloud builder. Their
+  sections stay as the record; the code is in commit `8ebcf11`.
 
 ## How it was measured
 
@@ -52,6 +54,8 @@ and `jetson_layout2/` (data layout). The runs were made hours apart; a row is co
 `flow/runs/` is not tracked; the table of each run is kept in `flow/archive/results/icpopt/`.
 
 ## Each option
+
+The cache and Anderson acceleration were removed from the code after this measurement (commit `8ebcf11` has them).
 
 Microseconds per ICP call; the factor is against the row named in the "Against" column. The low-level and NEON rows
 are from the later run, where the plain table measured 872 / 881 / 476.
@@ -85,8 +89,7 @@ are from the later run, where the plain table measured 872 / 881 / 476.
    of the 6x6 system. With the tree it gives 1 to 5 %: the time is in the tree.
 5. **Fast path and schedule** cut the iterations from 14.2 to 4.5 (hints) and from 3.8 to 1.7 (track) by starting
    at the last stage that already has enough points in range. For hints this changes the verdict in 18 of 800
-   scenes, on balance one correct pose fewer and five wrong ones more: a hint with enough points within 10 mm is
-   only refined locally.
+   scenes, on balance one correct pose fewer and five wrong ones more (next section).
 6. **Anderson acceleration does not pay** (Zhang, Yao, Deng 2020). Point-to-plane steps converge in a few
    iterations per stage; most accelerated steps are worse than the plain one, and the rest save less than the
    rejected ones cost. The paper's gains are measured on point-to-point ICP.
@@ -96,7 +99,32 @@ are from the later run, where the plain table measured 872 / 881 / 476.
 8. **The scene index** does not show: the start positions are under 1 % of a search round, and below 6 hints
    building it costs more than the scans it replaces (it is not used there).
 
+## The fast path: the 18 scenes
+
+Scene by scene (`table` against `table+fastpath` in `flow/runs/icpopt/jetson/`):
+
+| Verdict, full schedule -> fast path | Scenes | What happens |
+|---|---|---|
+| none -> correct | 6 | one hint each (one scene: two); the coarse stages had pulled a good hint away |
+| wrong -> correct | 1 | |
+| wrong -> none | 2 | wrong poses 155 and 298 mm off are no longer accepted |
+| correct -> none | 1 | |
+| correct -> wrong, by 7 to 8 mm | 2 | one hint; the local refinement ends just outside the 10 mm / 10 degree limit |
+| correct -> wrong, by 147 to 442 mm | 5 | two hints |
+| none -> wrong, by 323 mm | 1 | two hints |
+
+The damage is the last two rows, and they have one cause. All six scenes have two hints, and the second one is far
+from the object. With the full schedule its trial starts at 50 mm, moves, and ends with a fit that fails or scores
+below the right hint. With the fast path it has 60 % of its points within 10 mm of the model where it stands, is
+only refined there, passes the fit check with an inlier ratio of 0.60 to 0.85, and "best passing" picks it over
+the right hint (per-hint scores were not recorded, so by how much is not known). In 4 of these 6 scenes accepting the first passing hint in rank order gives the right
+pose with the full schedule. Whether `hints.fast_path` together with `hints.accept: first` keeps the gains without
+these six has not been measured: the Jetson was not reachable when this was written.
+
 ## Data layout (structure of arrays)
+
+Gathered sums and sorted points were removed from the code after this measurement; coordinates in the lists stay as
+`icp.list_coordinates`.
 
 Four experiments on top of the NEON kernel. Reference in the same run: table + NEON, 650 µs per hint trial, 702 µs
 per search ICP, 376 µs per track call.
@@ -117,7 +145,7 @@ per search ICP, 376 µs per track call.
 - **Sorting** makes consecutive queries fall into neighbouring cells, and the ICP call itself gets 1.5 % faster for
   hints. The sort costs more than that outside the call: the solver stage median goes from 0.688 to 0.709 ms (hints)
   and from 0.384 to 0.404 ms (track). The points come in image order, which is already nearly local.
-- **Three arrays for the scene points** were measured alone (`tools/bench_transform_layout.cpp`): the transform
+- **Three arrays for the scene points** were measured alone (`tools/bench_transform_layout.cpp` in commit `8ebcf11`): the transform
   takes 2.4 ns per point instead of 5.3 ns, because nothing has to be shuffled between lanes. In a hint trial that
   is about 16 µs of 640. Converting the kernel means changing the point type through the workspace, the searches
   and the callers; it was not done for 2 %.
@@ -127,6 +155,8 @@ coordinates in the lists give 573 µs for hints (4 %) and 306 µs in track state
 sums gives 575 and 303. So of the four, only the coordinates are worth anything, and only for hint trials.
 
 ## Cloud builder: backprojection folded into the rig transform
+
+Removed from the code after this measurement (commit `8ebcf11` has it, with `trk_cloud_bench` and its test).
 
 `cloud.fold_backprojection`, outside the ICP. The builder computed a camera-frame point per pixel (two divisions by
 the focal lengths) and then `R * p + t`. The point is also `t + z * ray(u, v)`, and the ray `R * K^-1 * (u, v, 1)` is
@@ -166,18 +196,21 @@ In the track cycle (`trk_track_bench`, 2160 cycles, five runs of each, exact tab
 - So: harmless, and worth turning on only together with something that makes the builder matter, such as more
   points per camera.
 
-Files: `flow/runs/icpopt/jetson_fold/`. Unit tests: `tests/test_cloud_points.cpp`.
+Files: `flow/runs/icpopt/jetson_fold/`. Unit tests: `tests/test_cloud_points.cpp` (in commit `8ebcf11`).
 
 ## Open points
 
-- **Fast path:** the 18 scenes whose verdict changes have not been looked at one by one.
-- **Real camera:** every timing and every result check here is on recorded or synthetic scenes.
-- **Thread sanitizer:** the early stop of hint trials (an atomic shared by the pool) has unit tests but has not run
-  under the sanitizer.
-- **Three defects found on reading, not fixed, none introduced by this work:** the returned 6x6 system belongs to
-  the pose before the last update; degenerate normal equations are caught only indirectly by the fit check; after
-  hint trials the inlier flags are those of the last trial, not of the winner (viewer colouring only).
-- **x86:** `icp.simd` is NEON only; elsewhere it runs the scalar low-level code.
+- **Not re-measured after the removal.** The numbers above are of commit `8ebcf11`. The kept paths are the same
+  code; the unit tests pass, the Jetson timing was not repeated (not reachable on 2026-12-08).
+- **Fast path with rank-order acceptance:** not measured (above).
+- **Real camera:** every timing and every result check here is on recorded or synthetic scenes; `icp.schedule:
+  by_state` waits for it.
+- **x86:** `icp.simd` is NEON only; elsewhere it runs the scalar low-level code. CI runs the tests on both.
+
+Closed on 2026-12-08: the early stop of hint trials runs under the thread sanitizer in CI; the returned 6x6 system
+and the inlier flags after hint trials were corrected (DESIGN.md section 15); the "degenerate normal equations"
+suspected on reading are not a defect (the factorization returns a finite step without anything along the free
+directions, and the eigenvalue test of the fit check rejects the result: test `synth_degenerate_single_face_rejected`).
 
 ## Reproduce
 
@@ -185,9 +218,9 @@ Files: `flow/runs/icpopt/jetson_fold/`. Unit tests: `tests/test_cloud_points.cpp
 tracker/tools/bench_icp_jetson.sh            # builds both trees on the Jetson, runs everything, about 50 minutes
 ONLY='^table(\+simd.*)?$' tools/icp_bench_run.sh build-new OUT scenes.bin cpp_hints.bin    # a subset, on the Jetson
 python3 tools/icp_bench_table.py OUT
-build-new/trk_cloud_bench --stl ~/models/test_object.stl                               # the cloud builder's loop
-build-new/trk_track_bench --out OUT.csv --corr table_exact [--opt fold]                # its time in the track cycle
 ```
 
-Unit tests: `tests/test_icp_options.cpp` (7 tests; the exact options are compared bit for bit, the others to
-rounding and by iteration count and inliers).
+The variants of the removed options are no longer in the scripts.
+
+Unit tests: `tests/test_icp_options.cpp` (the exact options are compared bit for bit, the others to rounding and by
+iteration count and inliers).

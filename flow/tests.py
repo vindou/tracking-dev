@@ -117,6 +117,43 @@ def test_icp_recovers_a_small_offset():
     assert p.norm(dim=-1).max() < 0.1 * p0.norm(dim=-1).min(), (p.norm(dim=-1), p0.norm(dim=-1))
 
 
+# ---------------- one source for the constants, and the object the released files belong to ----------------
+# (imports inside the tests: these need the pipeline and the rig, the checks above only flow/core)
+def test_deploy_constants_agree_with_the_code():
+    """flow/deploy/constants.inc (included by trk_flow.cpp) is the file flow.export.constants writes from the Python
+    constants, and the copies in flow/deploy/live.py have the same values."""
+    from .export import constants
+    assert constants.PATH.read_text() == constants.header(), "run python -m flow.export.constants"
+    bad = {k: v for k, v in constants.live_py().items() if v[0] != v[1]}
+    assert not bad, f"flow/deploy/live.py (value there, value in the code): {bad}"
+
+
+def test_orientations_inc_is_the_set_of_propose():
+    """flow/deploy/orientations.inc holds the start orientations of flow.reference.propose, in float32."""
+    import re
+    from .reference import propose
+    text = (propose.ROOT / "flow/deploy/orientations.inc").read_text()
+    rows = [[float(v) for v in re.findall(r"(-?[0-9.]+(?:e-?[0-9]+)?)f", line)] for line in text.splitlines() if line.startswith("{")]
+    assert np.array_equal(np.array(rows, np.float32), propose.orientations(propose.ORIENT)[0].astype(np.float32))
+
+
+def test_released_table_is_of_the_configured_model():
+    """The closest-point table in flow/checkpoints was made from the object the tracker configuration names: the
+    model points lie on the surface the table holds (within one cell). The table, the checkpoints and the graphs do
+    not say which object they are of; this is the check that the configuration was not changed without them."""
+    from .core import rig as rigmod
+    from .reference import propose
+    path = propose.ROOT / propose.TABLE
+    if path.stat().st_size < 1000:          # a Git LFS pointer: the file was not fetched
+        print("     (skipped: flow/checkpoints/table.npy is a Git LFS pointer)")
+        return
+    rig = rigmod.Rig()
+    table = torch.from_numpy(np.load(path))
+    x = torch.from_numpy(rig.model_pts - rig.centroid).to(table.dtype)[None]
+    d = (model.lookup(table, x)[0, :, :3] - x[0]).norm(dim=-1).max().item()
+    assert d < 2 * model.TABLE_HALF / table.shape[0], f"model points up to {1e3 * d:.1f} mm from the surface of the table: {rig.model_file}"
+
+
 if __name__ == "__main__":
     for name, f in list(globals().items()):
         if name.startswith("test_"):

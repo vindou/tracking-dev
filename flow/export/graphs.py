@@ -30,7 +30,7 @@ from ..core import geom, model, rig as rigmod, verifier as V
 from ..datagen.make_data import load_eval
 from ..reference import propose
 
-K1, CENTERS, ORIENT = 32, 4, 32
+K1, CENTERS, ORIENT = propose.K1, propose.CENTERS, propose.ORIENT      # the fixed shapes of the graphs
 DEPLOYED = "convfoldgridpool"       # the arrangement of FastNet of the deployed graphs (stage1e, stage2e), run in float16
 
 
@@ -322,7 +322,7 @@ def scene_tensors(net, ver, table, rig, depth, seed):
     clusters = []
     for i in np.argsort(-of1):
         for cl in clusters:
-            if np.linalg.norm(e[i] - e[cl[0]]) < 0.03:
+            if np.linalg.norm(e[i] - e[cl[0]]) < propose.CENTER_TOL:
                 cl.append(i)
                 break
         else:

@@ -125,9 +125,5 @@ int KDTreeFlann::SearchNearest2(const Eigen::Vector3d &query, int &index, double
     return k;
 }
 
-double KDTreeFlann::Distance2(const Eigen::Vector3d &query, int index) const {
-    return nanoflann_index3_->index_->distance_.evalMetric(query.data(), Eigen::Index(index), 3);
-}
-
 }  // namespace geometry
 }  // namespace open3d

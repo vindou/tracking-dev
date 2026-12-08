@@ -1,8 +1,14 @@
 """The rig as the flow module sees it: the two D435i (nominal poses and intrinsics), the work volume and the object
-model of the tracker (tracker/config/tracker.json, models/), and the point cloud built from a depth pair.
+model of the tracker, and the point cloud built from a depth pair.
+
+Everything that names the rig and the object comes from one file, the tracker configuration: camera poses, work
+volume, and the object through its entries model_file and mesh_file (paths relative to the configuration, as the
+tracker reads them). The configuration is tracker/config/tracker.json; another one is given by the environment
+variable FLOW_TRACKER_CONFIG (a path, relative to the repository root or absolute) or by Rig(config=...).
 
 Depth images are 848 x 480 uint16 in units of 1 mm, 0 = no data, like the capture program's."""
 import json
+import os
 import struct
 from pathlib import Path
 
@@ -10,6 +16,7 @@ import numpy as np
 import trimesh
 
 ROOT = Path(__file__).resolve().parents[2]
+CONFIG = "tracker/config/tracker.json"      # the default configuration; FLOW_TRACKER_CONFIG or Rig(config=...) names another
 W, H = 848, 480
 INTR = [(431.372, 424.663, 234.116), (430.382, 424.649, 235.569)]   # f, ppx, ppy of camera A (D435i_1), B (D435i_2)
 BASELINE = 0.050       # D435 stereo baseline, m (for the disparity noise model)
@@ -17,8 +24,12 @@ CLOUD_STRIDE = 2       # the flow module takes every 2nd pixel in rows and colum
 
 
 class Rig:
-    def __init__(self):
-        cfg = json.load(open(ROOT / "tracker/config/tracker.json"))
+    def __init__(self, config=None):
+        self.config = ROOT / (config or os.environ.get("FLOW_TRACKER_CONFIG") or CONFIG)      # an absolute path stays as it is
+        cfg = json.load(open(self.config))
+        if not cfg.get("model_file") or not cfg.get("mesh_file"):
+            raise SystemExit(f"{self.config}: the flow module needs both model_file and mesh_file")
+        self.model_file, self.mesh_file = (self.config.parent / cfg[k] for k in ("model_file", "mesh_file"))
         self.T_rig_cam = []
         for name in ("D435i_1", "D435i_2"):
             T = np.array(cfg["cameras"][name]["T_rig_from_camera_mm"], float)
@@ -26,10 +37,10 @@ class Rig:
             self.T_rig_cam.append(T)
         self.wv_min = np.array(cfg["work_volume"]["min"])
         self.wv_max = np.array(cfg["work_volume"]["max"])
-        m = trimesh.load(ROOT / "models/test_object.stl")
+        m = trimesh.load(self.mesh_file)
         self.V = np.asarray(m.vertices, np.float64)
         self.F = np.asarray(m.faces, np.uint32)
-        with open(ROOT / "models/test_object.model", "rb") as f:
+        with open(self.model_file, "rb") as f:
             assert f.read(8) == b"TRKMODEL"
             _, n = struct.unpack("<II", f.read(8))
             f.read(48)

@@ -38,6 +38,7 @@ struct TrackerConfig {
     // states
     int lost_after = 3, search_after = 45;
     double search_time_ms = 8.0;
+    int search_steps = 0;              // states.search_steps_per_cycle: also end a search slice after this many ICP runs (0: by time only)
     int search_orientations = 72, search_refine_best = 4, search_coarse_iterations = 12;
     bool search_early_accept = false;
     double early_min_fitness = 0.95, early_max_violation = 0.05;
@@ -55,21 +56,23 @@ struct TrackerConfig {
     double table_cell = 0.0;           // 0: the spacing of the model's points (ClosestTable::AutoCell)
     // Further options of the ICP and of the cycle (DESIGN.md section 15); all off by default.
     bool icp_reuse_stages = false;     // icp.reuse_between_stages: same result
-    bool icp_cache = false;            // icp.correspondence_cache: same result
     bool icp_lowlevel = false;         // icp.low_level: same result up to rounding
     bool icp_simd = false;             // icp.simd: low_level with hand-written NEON (arm64): same result up to rounding
-    // Data layout experiments on top of icp.simd (benchmark names coords, gather, sort; DESIGN.md section 15)
-    bool icp_list_coords = false;      // the table's lists hold coordinates (same result)
-    bool icp_gather = false;           // correspondences copied side by side, two per step (up to rounding)
-    bool icp_sort_points = false;      // the solver's points ordered along a space-filling curve (up to rounding)
-    bool icp_anderson = false;         // icp.anderson: Anderson acceleration (not the same result)
+    bool icp_list_coords = false;      // icp.list_coordinates: the exact table's lists hold coordinates (same result; 8.1 MB)
     std::string icp_schedule = "full"; // icp.schedule: "full", or "by_state": in track state the ICP starts at the last
                                        // distance stage that has min_inlier_ratio of the points in range at the prediction
     bool hint_fast_path = false;       // hints.fast_path: the same rule for the hint trials
     std::string hint_accept = "best";  // hints.accept: "best" passing hypothesis, or the "first" passing one in their order
     bool hint_early_stop = false;      // hints.early_stop: with accept = first and threads > 1, trials behind a passing one end early
     bool scene_index = false;          // cloud.scene_index: point selection and search start positions from a grid of the cloud
-    bool cloud_fold = false;           // cloud.fold_backprojection: pixel -> rig point in one step (core/cloud_points.hpp; up to rounding)
+    // Every option above off: the code path of the port. Tests and benchmarks start from it and name what they turn on,
+    // so that they do not depend on what the configuration file has switched on.
+    void options_off() {
+        corr_search = "kdtree";
+        icp_reuse_stages = icp_lowlevel = icp_simd = icp_list_coords = hint_fast_path = hint_early_stop = scene_index = false;
+        icp_schedule = "full";
+        hint_accept = "best";
+    }
     bool cloud_scene = true;   // cloud buffer: the filtered cloud (true) or only the solver's points (false)
     // telemetry bridge
     std::string bridge_address = "192.168.55.1";
