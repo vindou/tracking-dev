@@ -35,9 +35,15 @@ MIN_SCORE = 0.85
 # and more scenes without one than 4 (docs/flow/README.md).
 SOLVER, SOLVER_STEPS, STAGE1_STEPS = "euler", 2, 2
 REFINE_STEPS = 3       # point-to-plane steps before the verifier (verifier.icp; the verifier was trained after 6)
+# Sizes and tolerances of the pipeline. flow/deploy/trk_flow.cpp takes them from flow/deploy/constants.inc, which
+# flow.export.constants writes from the values here; K1, CENTERS and ORIENT are also the fixed shapes of the graphs.
+K1, CENTERS, ORIENT, N_HINTS = 32, 4, 32, 16      # seeds, positions kept, start orientations per position, hypotheses handed over
+SEED_CELL, SEED_MIN_POINTS = 0.03, 4              # m: cells whose centres are the candidate seeds; points a cell needs
+CENTER_TOL = 0.03                                 # m: end positions of the position stage within this are one position
+GROUP_TOL_M, GROUP_TOL_DEG = 0.015, 15.0          # hypotheses that agree within this are one group
 
 
-def seeds_fps(P, k, rng, voxel=0.03, min_pts=4):
+def seeds_fps(P, k, rng, voxel=SEED_CELL, min_pts=SEED_MIN_POINTS):
     """k start positions spread over the cloud: farthest-point selection on the centres of the occupied 3 cm cells."""
     key = np.floor(P / voxel).astype(np.int64)
     _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
@@ -54,7 +60,7 @@ def seeds_fps(P, k, rng, voxel=0.03, min_pts=4):
     return cen[sel]
 
 
-def group(q, p, res, tol_m=0.015, tol_deg=15.0):
+def group(q, p, res, tol_m=GROUP_TOL_M, tol_deg=GROUP_TOL_DEG):
     """Groups hypotheses that agree (within tol of the group's best member). Returns the groups, largest first (ties:
     smallest res), each a list of indices with the best member (smallest res) first."""
     order = np.argsort(res)
@@ -140,7 +146,7 @@ def race_solve(net, table, X, c, q, steps, schedule, score="inlier", verifier=No
 
 
 @torch.no_grad()
-def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_steps=SOLVER_STEPS, seed=0, trajectory=False,
+def propose(net, table, rig, depth, dev, k=K1, centers=CENTERS, n_orient=ORIENT, solver_steps=SOLVER_STEPS, seed=0, trajectory=False,
             verifier=None, min_score=MIN_SCORE, solver=SOLVER, stage1_steps=STAGE1_STEPS, engine=None, race=None, race_score="inlier", step_power=1.0, prior=None,
             center_shift=None, dedup=None, pose_solve=None, n_points=None, refine_steps=REFINE_STEPS, verifier_points=None):
     """Depth pair -> hypotheses. Dictionary: q, p (centroid, rig frame), T (4x4 rig-from-object) of the K hypotheses
@@ -191,7 +197,7 @@ def propose(net, table, rig, depth, dev, k=32, centers=4, n_orient=32, solver_st
     clusters = []
     for i in np.argsort(-of1):
         for cl in clusters:
-            if np.linalg.norm(e[i] - e[cl[0]]) < 0.03:
+            if np.linalg.norm(e[i] - e[cl[0]]) < CENTER_TOL:
                 cl.append(i)
                 break
         else:
@@ -328,10 +334,10 @@ def main():
     ap.add_argument("--min-score", type=float, default=MIN_SCORE, help="hypotheses the verifier scores below this are not handed on")
     ap.add_argument("--table", default=TABLE)
     ap.add_argument("--eval", default="flow/data/eval")
-    ap.add_argument("--k", type=int, default=32)
-    ap.add_argument("--hints", type=int, default=16)
-    ap.add_argument("--centers", type=int, default=4)
-    ap.add_argument("--orient", type=int, default=32)
+    ap.add_argument("--k", type=int, default=K1)
+    ap.add_argument("--hints", type=int, default=N_HINTS)
+    ap.add_argument("--centers", type=int, default=CENTERS)
+    ap.add_argument("--orient", type=int, default=ORIENT)
     ap.add_argument("--solver-steps", type=int, default=SOLVER_STEPS)
     ap.add_argument("--solver", default=SOLVER, choices=["rk4", "euler", "ab2"])
     ap.add_argument("--stage1-steps", type=int, default=STAGE1_STEPS, help="steps of the position stage (0: as --solver-steps)")

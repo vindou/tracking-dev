@@ -26,9 +26,12 @@ import numpy as np
 
 from trt_run import Engine
 
+# Copies of the constants of flow/core/model.py and flow/reference/propose.py (this file runs without them);
+# flow.tests fails when one differs (flow/export/constants.py).
 K1, CENTERS, ORIENT, N_POINTS, N_HINTS = 32, 4, 32, 512, 16
 SET_RADIUS = 0.16
 MIN_SCORE = 0.85
+CENTER_TOL = 0.03
 STRIDE = 2
 MAX_CLOUD = 2 * (848 // STRIDE) * (480 // STRIDE)
 
@@ -222,7 +225,7 @@ class Proposer:
         clusters = []
         for i in np.argsort(-of1):
             for cl in clusters:
-                if np.linalg.norm(e[i] - e[cl[0]]) < 0.03:
+                if np.linalg.norm(e[i] - e[cl[0]]) < CENTER_TOL:
                     cl.append(i)
                     break
             else:

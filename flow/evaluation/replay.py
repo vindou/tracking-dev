@@ -19,7 +19,7 @@ import torch
 from ..core import geom, model, rig as rigmod, verifier as V
 from ..reference import propose
 
-K1, NP, CENTERS, ORIENT = 32, 512, 4, 32
+K1, NP, CENTERS, ORIENT = propose.K1, model.N_POINTS, propose.CENTERS, propose.ORIENT      # the sizes of the record trk_flow --dump writes
 K2 = CENTERS * ORIENT
 RECORD = np.dtype([("head", "<i4", 3), ("nreal", "<i4", K1), ("seeds", "<f4", (K1, 3)), ("of", "<f4", K1), ("cen", "<f4", (CENTERS, 3)),
                    ("pts1", "<f4", (K1, NP, 3)), ("cam1", "<f4", (K1, NP)), ("q1", "<f4", (K1, 4)), ("p1", "<f4", (K1, 3)),
@@ -43,7 +43,7 @@ def main():
     ap.add_argument("--pose-steps", type=int, default=propose.SOLVER_STEPS)
     ap.add_argument("--stage1-steps", type=int, default=propose.STAGE1_STEPS)
     ap.add_argument("--refine-steps", type=int, default=propose.REFINE_STEPS)
-    ap.add_argument("--hints", type=int, default=16)
+    ap.add_argument("--hints", type=int, default=propose.N_HINTS)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
     dev = torch.device(a.device)
@@ -71,7 +71,7 @@ def main():
             cl = []
             for i in np.argsort(-of, kind="stable"):
                 for g in cl:
-                    if np.linalg.norm(e[i] - e[g[0]]) < 0.03:
+                    if np.linalg.norm(e[i] - e[g[0]]) < propose.CENTER_TOL:
                         g.append(i)
                         break
                 else:

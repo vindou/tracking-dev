@@ -65,10 +65,9 @@
 
 namespace {
 
-constexpr int K1 = 32, CENTERS = 4, ORIENT = 32, K2 = CENTERS * ORIENT, NP = 512, NHINT = 16;
-constexpr float SET_RADIUS = 0.16f, CELL = 0.03f;
-constexpr double MIN_SCORE = 0.85, GROUP_M = 0.015, GROUP_DEG = 15.0, CENTER_M = 0.03;
-constexpr int STRIDE = 2, MAX_CLOUD = 2 * (848 / STRIDE) * (480 / STRIDE), MIN_CELL_POINTS = 4;
+// K1, CENTERS, ORIENT, K2, NP, NHINT, SET_RADIUS, CELL, MIN_SCORE, GROUP_M, GROUP_DEG, CENTER_M, STRIDE, MAX_CLOUD,
+// MIN_CELL_POINTS: the values of the Python code (flow/export/constants.py writes the file).
+#include "constants.inc"
 const float kOrient[ORIENT][4] = {
 #include "orientations.inc"
 };
